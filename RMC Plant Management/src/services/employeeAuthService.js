@@ -14,8 +14,9 @@
 
 import { ROLES, ROLE_ROUTES, SYSTEM_ADMIN, OFFICIAL_ROLE_ACCOUNTS } from '../data/mockUsers.js';
 import { initializeApp, deleteApp } from 'firebase/app';
-import { getAuth, createUserWithEmailAndPassword, signOut } from 'firebase/auth';
+import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { app } from '../config/firebase.js';
+import { COLLECTIONS, saveDocumentWithId, fetchDocument, removeDocument } from './firestoreService.js';
 
 export const EMPLOYEE_STATUS = {
   PENDING_REGISTRATION: 'Pending Registration',
@@ -478,42 +479,29 @@ export function resolveLoginIdentity(identifier, employees = [], users = []) {
   const empRecord = matchingEmp || matchingUser;
 
   if (!empRecord) {
-    // If identifier is a genuine email format, allow attempting Firebase Auth directly
-    if (isEmailFormat) {
-      return {
-        found: true,
-        email: lowerId,
-        user: {
-          id: `USR-${strippedId}`,
-          email: lowerId,
-          name: lowerId.split('@')[0],
-          role: ROLES.PLANT_MANAGER,
-          status: EMPLOYEE_STATUS.ACTIVE,
-        },
-        role: ROLES.PLANT_MANAGER,
-        status: EMPLOYEE_STATUS.ACTIVE,
-        employeeId: strippedId,
-        name: lowerId.split('@')[0],
-        isOfficialAccount: false,
-        redirectPath: '/plant-manager',
-      };
-    }
-    return { found: false };
+    return {
+      found: false,
+      isEmailFormat,
+      email: isEmailFormat ? lowerId : '',
+    };
   }
 
-  const trustedRole = empRecord.role || ROLES.PLANT_MANAGER;
+  const trustedRole = empRecord.role || ROLES.DRIVER;
   const status = empRecord.status || (matchingUser ? EMPLOYEE_STATUS.ACTIVE : EMPLOYEE_STATUS.PENDING_REGISTRATION);
   const resolvedEmail = empRecord.email || matchingUser?.email || empRecord.registeredEmail || `${strippedLower}@smconcretech.com`;
+  const resolvedAuthEmail = empRecord.authEmail || matchingUser?.authEmail || resolvedEmail;
 
-  // Check stored vault credentials
+  // Check stored vault credentials (optional cache; Firebase Auth remains authoritative)
   const vaultHit = getEmployeeStoredCredentials(cleanId);
-  const resolvedPassword = empRecord.password || matchingUser?.password || vaultHit?.password || 'Pass@123';
+  const resolvedPassword = empRecord.password || matchingUser?.password || vaultHit?.password || '';
 
   const safeProfile = {
     id: matchingUser?.id || `USR-${empRecord.id}`,
     employeeId: empRecord.id || empRecord.employeeId,
+    username: empRecord.username || matchingUser?.username || strippedLower,
     name: empRecord.name,
     email: resolvedEmail,
+    authEmail: resolvedAuthEmail,
     mobile: empRecord.mobile || empRecord.phone,
     role: trustedRole,
     department: empRecord.department || 'Operations',
@@ -523,12 +511,13 @@ export function resolveLoginIdentity(identifier, employees = [], users = []) {
     permissions: empRecord.permissions || ['ROLE_ACCESS'],
     avatar: (empRecord.name || 'EM').substring(0, 2).toUpperCase(),
     mustChangePassword: Boolean(empRecord.mustChangePassword),
-    password: resolvedPassword,
   };
 
   return {
     found: true,
-    email: resolvedEmail,
+    email: resolvedAuthEmail,
+    loginEmail: resolvedEmail,
+    authEmail: resolvedAuthEmail,
     user: safeProfile,
     role: trustedRole,
     status,
@@ -543,25 +532,206 @@ export function resolveLoginIdentity(identifier, employees = [], users = []) {
   };
 }
 
+function sanitizeLookupKey(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9._@-]/g, '_');
+}
+
+export function isSyntheticCompanyEmail(email) {
+  const lower = normalizeText(email);
+  return lower.endsWith('@smconcretech.com') || lower.endsWith('@sm.com');
+}
+
+export function buildSparkResetAuthEmail(seed, displayEmail = '') {
+  const rawBase = (seed || displayEmail.split('@')[0] || 'emp').toString().toLowerCase().replace(/[^a-z0-9]/g, '');
+  const safeBase = (rawBase || 'emp').slice(0, 16);
+  const stamp = Date.now().toString(36).slice(-4);
+  const rand = Math.floor(10 + Math.random() * 90);
+  return `${safeBase}.r${stamp}${rand}@smconcretech.com`;
+}
+
+export function buildLoginDirectoryKeys({ employeeId, username, email, authEmail, mobile } = {}) {
+  const keys = [];
+  const cleanId = (employeeId || '').toString().trim().toUpperCase();
+  const cleanUser = (username || '').toString().trim().toLowerCase().replace(/^@+/, '');
+  const cleanEmail = normalizeText(email);
+  const cleanAuthEmail = normalizeText(authEmail);
+  const cleanPhone = normalizePhone(mobile);
+
+  if (cleanId) keys.push(`id_${sanitizeLookupKey(cleanId)}`);
+  if (cleanUser) keys.push(`user_${sanitizeLookupKey(cleanUser)}`);
+  if (cleanEmail) keys.push(`email_${sanitizeLookupKey(cleanEmail)}`);
+  if (cleanAuthEmail && cleanAuthEmail !== cleanEmail) keys.push(`email_${sanitizeLookupKey(cleanAuthEmail)}`);
+  if (cleanPhone && cleanPhone.length >= 7) keys.push(`phone_${cleanPhone}`);
+
+  return Array.from(new Set(keys));
+}
+
+export function buildLoginDirectoryLookupCandidates(identifier) {
+  const cleanId = (identifier || '').toString().trim();
+  if (!cleanId) return [];
+  const lowerId = cleanId.toLowerCase();
+  const strippedLower = lowerId.replace(/^@+/, '').trim();
+  const strippedUpper = strippedLower.toUpperCase();
+  const isEmailFormat = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanId);
+  const isPhoneFormat = /^[+]?[\d\s-]{7,15}$/.test(cleanId) && cleanId.replace(/\D/g, '').length >= 7;
+  const digits = isPhoneFormat ? normalizePhone(cleanId) : '';
+
+  const candidates = [];
+  if (isEmailFormat) candidates.push(`email_${sanitizeLookupKey(lowerId)}`);
+  if (digits && digits.length >= 7) candidates.push(`phone_${digits}`);
+  if (strippedLower) candidates.push(`user_${sanitizeLookupKey(strippedLower)}`);
+  if (strippedUpper) candidates.push(`id_${sanitizeLookupKey(strippedUpper)}`);
+  return Array.from(new Set(candidates));
+}
+
+export async function syncEmployeeLoginDirectory(empData, authEmail, firebaseUid = null) {
+  if (!empData) return [];
+  const resolvedLoginEmail = normalizeText(empData.email || empData.registeredEmail || `${(empData.username || empData.id || 'emp').toLowerCase()}@smconcretech.com`);
+  const resolvedAuthEmail = normalizeText(authEmail || empData.authEmail || resolvedLoginEmail);
+  const cleanEmpId = (empData.id || empData.employeeId || '').toString().trim().toUpperCase();
+  const cleanUsername = (empData.username || cleanEmpId || '').toString().trim().toLowerCase().replace(/^@+/, '');
+  const payload = {
+    authEmail: resolvedAuthEmail,
+    loginEmail: resolvedLoginEmail,
+    employeeId: cleanEmpId,
+    username: cleanUsername,
+    name: empData.name || 'Employee',
+    role: empData.role || ROLES.DRIVER,
+    companyId: empData.companyId === 'CMP-SM-001' ? 'sm-concretech' : (empData.companyId || 'sm-concretech'),
+    department: empData.department || 'Operations',
+    plantLocation: empData.plant || empData.plantLocation || 'Main Plant HQ',
+    status: empData.status || EMPLOYEE_STATUS.ACTIVE,
+    firebaseUid: firebaseUid || empData.firebaseUid || null,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const keys = buildLoginDirectoryKeys({
+    employeeId: cleanEmpId,
+    username: cleanUsername,
+    email: resolvedLoginEmail,
+    authEmail: resolvedAuthEmail,
+    mobile: empData.mobile || empData.phone,
+  });
+
+  await Promise.all(
+    keys.map((key) => saveDocumentWithId(COLLECTIONS.LOGIN_DIRECTORY, key, payload).catch(() => null))
+  );
+  return keys;
+}
+
+export async function removeEmployeeLoginDirectory(empData) {
+  if (!empData) return;
+  const keys = buildLoginDirectoryKeys({
+    employeeId: empData.id || empData.employeeId,
+    username: empData.username,
+    email: empData.email || empData.registeredEmail,
+    authEmail: empData.authEmail,
+    mobile: empData.mobile || empData.phone,
+  });
+  await Promise.all(
+    keys.map((key) => removeDocument(COLLECTIONS.LOGIN_DIRECTORY, key).catch(() => null))
+  );
+}
+
+export async function resolveRemoteLoginDirectory(identifier) {
+  const candidates = buildLoginDirectoryLookupCandidates(identifier);
+  for (const docKey of candidates) {
+    try {
+      const entry = await fetchDocument(COLLECTIONS.LOGIN_DIRECTORY, docKey);
+      if (entry && entry.authEmail) {
+        const trustedRole = entry.role || ROLES.DRIVER;
+        const safeProfile = {
+          id: entry.firebaseUid || `USR-${entry.employeeId || docKey}`,
+          employeeId: entry.employeeId || docKey,
+          username: entry.username || '',
+          name: entry.name || 'Employee',
+          email: entry.loginEmail || entry.authEmail,
+          authEmail: entry.authEmail,
+          role: trustedRole,
+          department: entry.department || 'Operations',
+          plantLocation: entry.plantLocation || 'Main Plant HQ',
+          companyId: entry.companyId === 'CMP-SM-001' ? 'sm-concretech' : (entry.companyId || 'sm-concretech'),
+          status: entry.status || EMPLOYEE_STATUS.ACTIVE,
+          firebaseUid: entry.firebaseUid || null,
+          permissions: ['ROLE_ACCESS'],
+          avatar: (entry.name || 'EM').substring(0, 2).toUpperCase(),
+          mustChangePassword: false,
+        };
+        return {
+          found: true,
+          email: entry.authEmail,
+          loginEmail: entry.loginEmail || entry.authEmail,
+          authEmail: entry.authEmail,
+          user: safeProfile,
+          role: trustedRole,
+          status: safeProfile.status,
+          employeeId: safeProfile.employeeId,
+          name: safeProfile.name,
+          department: safeProfile.department,
+          plantLocation: safeProfile.plantLocation,
+          avatar: safeProfile.avatar,
+          isOfficialAccount: false,
+          redirectPath: ROLE_ROUTES[trustedRole] || '/login',
+          assignedPassword: '',
+          fromRemoteDirectory: true,
+        };
+      }
+    } catch {
+      // ignore failed key lookup and try next candidate
+    }
+  }
+  return { found: false };
+}
+
 /**
  * Safely provisions an employee account in Firebase Authentication using a secondary App
  * instance so that the currently active Administrator session is NOT signed out or disrupted.
  */
-export async function createEmployeeFirebaseAuth(email, password) {
+export async function createEmployeeFirebaseAuth(email, password, options = {}) {
   if (!email || !password) return { success: false, error: 'Email and password are required.' };
+  const { fallbackSeed = '', forceNewAlias = false, allowAliasFallback = false } = options;
+  const cleanEmail = normalizeText(email);
   const tempAppName = `EmployeeAuth_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
   let secondaryApp = null;
   try {
     secondaryApp = initializeApp(app.options, tempAppName);
     const secondaryAuth = getAuth(secondaryApp);
-    const cred = await createUserWithEmailAndPassword(secondaryAuth, email, password);
-    await signOut(secondaryAuth);
-    return { success: true, uid: cred.user.uid };
-  } catch (err) {
-    if (err.code === 'auth/email-already-in-use') {
-      return { success: true, alreadyExists: true };
+
+    if (forceNewAlias) {
+      const aliasEmail = buildSparkResetAuthEmail(fallbackSeed || cleanEmail.split('@')[0], cleanEmail);
+      const aliasCred = await createUserWithEmailAndPassword(secondaryAuth, aliasEmail, password);
+      await signOut(secondaryAuth);
+      return { success: true, uid: aliasCred.user.uid, authEmail: aliasEmail, aliased: true };
     }
-    return { success: false, error: err.message, code: err.code };
+
+    try {
+      const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, password);
+      await signOut(secondaryAuth);
+      return { success: true, uid: cred.user.uid, authEmail: cleanEmail };
+    } catch (err) {
+      if (err.code === 'auth/email-already-in-use') {
+        try {
+          const existingCred = await signInWithEmailAndPassword(secondaryAuth, cleanEmail, password);
+          await signOut(secondaryAuth);
+          return { success: true, uid: existingCred.user.uid, authEmail: cleanEmail, alreadyExists: true };
+        } catch {
+          if (isSyntheticCompanyEmail(cleanEmail) || allowAliasFallback) {
+            const aliasEmail = buildSparkResetAuthEmail(fallbackSeed || cleanEmail.split('@')[0], cleanEmail);
+            const aliasCred = await createUserWithEmailAndPassword(secondaryAuth, aliasEmail, password);
+            await signOut(secondaryAuth);
+            return { success: true, uid: aliasCred.user.uid, authEmail: aliasEmail, aliased: true };
+          }
+          return {
+            success: false,
+            code: 'auth/email-already-in-use',
+            error: 'This email is already registered with a different password. Use a different work email or send a password reset link.',
+          };
+        }
+      }
+      return { success: false, error: err.message, code: err.code };
+    }
   } finally {
     if (secondaryApp) {
       try {

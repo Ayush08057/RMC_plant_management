@@ -270,10 +270,14 @@ export default function SendVehicleWizard({ isOpen, onClose, onComplete }) {
     try {
       const existingTripsRaw = localStorage.getItem(TRIPS_STORAGE_KEY);
       const existingTrips = existingTripsRaw ? JSON.parse(existingTripsRaw) : [];
+      const matchedDriver = (employees || []).find(
+        (emp) => emp && (emp.name || '').trim().toLowerCase() === String(selectedDriver || '').trim().toLowerCase()
+      );
       const newTrip = {
         id: `TRP-${Date.now()}`,
         challanNo: challanNumber,
         vehicleNo: selectedVehicle,
+        driverId: matchedDriver?.id || undefined,
         driverName: selectedDriver,
         clientName: customerName.trim(),
         siteName: siteLocation.trim() || 'Site Address Assumed',

@@ -123,11 +123,12 @@ export default function DriverDashboardPage() {
   }, []);
 
   const effectiveActiveTrip = React.useMemo(() => {
+    const cleanDriverId = String(currentDriverId || '').toUpperCase();
     const fromStorage = (persistedTrips || []).find(
       (t) => t.status !== 'Completed' && (
-        t.driverId === currentDriverId ||
-        (t.driverName && currentDriverName && t.driverName.toLowerCase().includes(currentDriverName.toLowerCase())) ||
-        !t.driverId
+        (t.driverId && String(t.driverId).toUpperCase() === cleanDriverId) ||
+        (!t.driverId && t.driverName && currentDriverName && t.driverName.toLowerCase().includes(currentDriverName.toLowerCase())) ||
+        (!t.driverId && cleanDriverId === 'DRV-001' && (!t.driverName || t.driverName.toLowerCase() === 'driver'))
       )
     );
     return fromStorage || activeTrip;

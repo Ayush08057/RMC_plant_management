@@ -21,6 +21,7 @@ export const DEFAULT_COMPANY_ID = 'sm-concretech';
 export const FIRESTORE_NODES = {
   // Identity & Access Control
   USERS: 'users',
+  LOGIN_DIRECTORY: 'loginDirectory',
   COMPANIES: 'companies',
 
   // Human Resources & Workforce Management

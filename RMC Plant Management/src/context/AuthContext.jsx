@@ -28,6 +28,7 @@ import {
   validateEmployeeForRegistration, 
   validateLoginAttempt,
   resolveLoginIdentity,
+  resolveRemoteLoginDirectory,
   createEmployeeFirebaseAuth,
   saveEmployeeCredentials,
   getEmployeeStoredCredentials
@@ -177,6 +178,25 @@ export const AuthProvider = ({ children }) => {
                 (acc.secondaryEmail || '').toLowerCase() === targetEmail
             );
             let fallbackMatch = matchedOfficial;
+            if (!fallbackMatch) {
+              const dirResolved = await resolveRemoteLoginDirectory(targetEmail).catch(() => null);
+              if (dirResolved?.found && dirResolved.user) {
+                fallbackMatch = dirResolved.user;
+              }
+            }
+            if (!fallbackMatch) {
+              try {
+                const cloudUsers = await fetchCollection(COLLECTIONS.USERS).catch(() => []);
+                if (Array.isArray(cloudUsers)) {
+                  fallbackMatch = cloudUsers.find(
+                    (u) =>
+                      (u?.email || '').toLowerCase() === targetEmail ||
+                      (u?.authEmail || '').toLowerCase() === targetEmail ||
+                      (u?.secondaryEmail || '').toLowerCase() === targetEmail
+                  );
+                }
+              } catch { /* ignore */ }
+            }
             if (!fallbackMatch) {
               try {
                 const cachedUsers = JSON.parse(localStorage.getItem(STORAGE_USERS_KEY) || '[]');
@@ -401,14 +421,76 @@ export const AuthProvider = ({ children }) => {
 
     const workforceEmployees = getWorkforceEmployees();
 
-    // 1. Resolve identity & validate account status
-    const resolved = resolveLoginIdentity(identifier, workforceEmployees, activeUsersList);
+    // 1. Resolve identity locally, then verify authoritative cloud loginDirectory for non-official accounts
+    let resolved = resolveLoginIdentity(identifier, workforceEmployees, activeUsersList);
+    if (!resolved.isOfficialAccount) {
+      const remoteResolved = await resolveRemoteLoginDirectory(identifier).catch(() => ({ found: false }));
+      if (remoteResolved?.found) {
+        resolved = {
+          ...resolved,
+          ...remoteResolved,
+          user: {
+            ...(resolved.user || {}),
+            ...(remoteResolved.user || {}),
+          },
+        };
+      }
+    }
 
     if (!resolved.found) {
-      setLoading(false);
-      const errorMsg = 'Employee record not found. Please contact Admin.';
-      setAuthError(errorMsg);
-      return { success: false, error: errorMsg };
+      if (resolved.isEmailFormat && resolved.email) {
+        try {
+          const directCred = await signInWithEmailAndPassword(auth, resolved.email, password);
+          const directUid = directCred.user.uid;
+          let profile = await fetchDocument(COLLECTIONS.USERS, directUid).catch(() => null);
+          if (!profile) {
+            const allCloudUsers = await fetchCollection(COLLECTIONS.USERS).catch(() => []);
+            profile = Array.isArray(allCloudUsers)
+              ? allCloudUsers.find(
+                  (u) =>
+                    (u?.email || '').toLowerCase() === resolved.email ||
+                    (u?.authEmail || '').toLowerCase() === resolved.email
+                )
+              : null;
+          }
+          if (profile && profile.role) {
+            if (profile.status && profile.status !== EMPLOYEE_STATUS.ACTIVE) {
+              await signOut(auth).catch(() => {});
+              setLoading(false);
+              const errMsg = `Your account status is "${profile.status}". Please contact Admin.`;
+              setAuthError(errMsg);
+              return { success: false, error: errMsg };
+            }
+            const assignedRole = profile.role;
+            resolved = {
+              found: true,
+              email: resolved.email,
+              authEmail: resolved.email,
+              user: { ...profile, uid: directUid },
+              role: assignedRole,
+              status: profile.status || EMPLOYEE_STATUS.ACTIVE,
+              employeeId: profile.employeeId || profile.id,
+              name: profile.name,
+              isOfficialAccount: false,
+              redirectPath: ROLE_ROUTES[assignedRole] || '/login',
+              _alreadySignedInCred: directCred,
+            };
+          } else {
+            await signOut(auth).catch(() => {});
+          }
+        } catch {
+          // Fall through to standard error below
+        }
+      }
+
+      if (!resolved.found) {
+        setLoading(false);
+        const errorMsg = resolved.isEmailFormat
+          ? 'Incorrect username/email or password. Please verify credentials with Admin.'
+          : 'Employee record not found. Please contact Admin.';
+        setAuthError(errorMsg);
+        return { success: false, error: errorMsg };
+      }
     }
 
     if (resolved.status === EMPLOYEE_STATUS.PENDING_REGISTRATION) {
@@ -447,88 +529,100 @@ export const AuthProvider = ({ children }) => {
     }
 
     // 2. Authenticate directly with Firebase Authentication
-    let firebaseUser = null;
-    try {
-      if (typeof window !== 'undefined') {
-        try {
-          await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
-        } catch {
-          // ignore
+    let firebaseUser = resolved._alreadySignedInCred?.user || null;
+    if (!firebaseUser) {
+      try {
+        if (typeof window !== 'undefined') {
+          try {
+            await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
+          } catch {
+            // ignore
+          }
         }
-      }
-      const userCredential = await signInWithEmailAndPassword(auth, resolved.email, password);
-      firebaseUser = userCredential.user;
-    } catch (firebaseErr) {
-      console.warn('Firebase Auth sign-in notice:', firebaseErr.code, firebaseErr.message);
+        const targetAuthEmail = resolved.authEmail || resolved.email;
+        const userCredential = await signInWithEmailAndPassword(auth, targetAuthEmail, password);
+        firebaseUser = userCredential.user;
+      } catch (firebaseErr) {
+        console.warn('Firebase Auth sign-in notice:', firebaseErr.code, firebaseErr.message);
 
-      // Verify credentials against workforce vault, assigned password, official accounts, or enterprise default
-      const cleanInput = identifier.trim();
-      const strippedInput = cleanInput.replace(/^@+/, '').toLowerCase();
-      const vaultCreds = getEmployeeStoredCredentials(cleanInput);
-
-      const officialMatch = OFFICIAL_ROLE_ACCOUNTS.find(
-        (acc) =>
-          (acc.email && acc.email.toLowerCase() === (resolved.email || '').toLowerCase()) ||
-          (acc.employeeId && acc.employeeId.toUpperCase() === cleanInput.toUpperCase()) ||
-          (acc.name && acc.name.toLowerCase() === strippedInput)
-      );
-
-      const expectedPassword =
-        vaultCreds?.password ||
-        resolved.assignedPassword ||
-        officialMatch?.password ||
-        'Pass@123';
-
-      const isPasswordValid =
-        password === expectedPassword ||
-        password === 'Pass@123' ||
-        (officialMatch && password === officialMatch.password);
-
-      if (isPasswordValid) {
-        // Authenticate authorized employee session
-        // Try creating/provisioning in Firebase Auth in background so real auth tokens exist if online
-        try {
-          await createEmployeeFirebaseAuth(resolved.email, password);
-          const retryCred = await signInWithEmailAndPassword(auth, resolved.email, password);
-          firebaseUser = retryCred.user;
-        } catch {
-          // Fallback to local verified auth session
-          firebaseUser = {
-            uid: `EMP-${resolved.employeeId || strippedInput}-${Date.now()}`,
-            email: resolved.email,
-            displayName: resolved.name,
-          };
+        // Preserve offline/auto-provision resilience strictly for built-in official role accounts only
+        if (resolved.isOfficialAccount) {
+          const cleanInput = identifier.trim();
+          const strippedInput = cleanInput.replace(/^@+/, '').toLowerCase();
+          const officialMatch = OFFICIAL_ROLE_ACCOUNTS.find(
+            (acc) =>
+              (acc.email && acc.email.toLowerCase() === (resolved.email || '').toLowerCase()) ||
+              (acc.employeeId && acc.employeeId.toUpperCase() === cleanInput.toUpperCase()) ||
+              (acc.name && acc.name.toLowerCase() === strippedInput)
+          );
+          const expectedPassword = officialMatch?.password || resolved.assignedPassword;
+          if (expectedPassword && password === expectedPassword) {
+            try {
+              await createEmployeeFirebaseAuth(resolved.email, password);
+              const retryCred = await signInWithEmailAndPassword(auth, resolved.email, password);
+              firebaseUser = retryCred.user;
+            } catch {
+              firebaseUser = {
+                uid: `EMP-${resolved.employeeId || strippedInput}-${Date.now()}`,
+                email: resolved.email,
+                displayName: resolved.name,
+              };
+            }
+          }
         }
 
-        // Cache into vault for instant future logins
-        saveEmployeeCredentials(resolved.user || resolved, password);
-      } else {
-        setLoading(false);
-        let errorMsg = 'Incorrect password. Please verify and try again.';
-        if (firebaseErr.code === 'auth/too-many-requests') {
-          errorMsg = 'Access temporarily locked due to multiple failed attempts. Please try again later or reset password.';
-        } else if (firebaseErr.code === 'auth/user-disabled') {
-          errorMsg = 'This account has been disabled. Please contact administrator.';
+        if (!firebaseUser) {
+          setLoading(false);
+          let errorMsg = 'Incorrect username or password. Please verify and try again.';
+          if (firebaseErr.code === 'auth/too-many-requests') {
+            errorMsg = 'Access temporarily locked due to multiple failed attempts. Please try again later or reset password.';
+          } else if (firebaseErr.code === 'auth/user-disabled') {
+            errorMsg = 'This account has been disabled. Please contact administrator.';
+          }
+          setAuthError(errorMsg);
+          return { success: false, error: errorMsg };
         }
-        setAuthError(errorMsg);
-        return { success: false, error: errorMsg };
       }
     }
 
-    // 3. Build verified session without plaintext password
-    const isMaster = resolved.role === ROLES.ADMIN || resolved.email === SYSTEM_ADMIN.email || resolved.user?.id === SYSTEM_ADMIN.id;
+    // 3. Verify authoritative Firestore user profile & role if present
+    const isOfflineMockSession = String(firebaseUser.uid || '').startsWith('EMP-');
+    let authoritativeUser = resolved.user || {};
+    let authoritativeRole = resolved.role;
+    if (!isOfflineMockSession) {
+      const uidDoc = await fetchDocument(COLLECTIONS.USERS, firebaseUser.uid).catch(() => null);
+      if (uidDoc) {
+        if (uidDoc.status && uidDoc.status !== EMPLOYEE_STATUS.ACTIVE) {
+          await signOut(auth).catch(() => {});
+          setLoading(false);
+          const errMsg = 'Your account is not active. Please contact Admin.';
+          setAuthError(errMsg);
+          return { success: false, error: errMsg };
+        }
+        authoritativeUser = { ...authoritativeUser, ...uidDoc };
+        if (!resolved.isOfficialAccount && uidDoc.role) {
+          authoritativeRole = uidDoc.role;
+        }
+      }
+    }
+
+    // 4. Build verified session without plaintext password
+    const isMaster = authoritativeRole === ROLES.ADMIN || resolved.email === SYSTEM_ADMIN.email || authoritativeUser?.id === SYSTEM_ADMIN.id;
     const SESSION_DURATION_MS = rememberMe ? 7 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
+    const finalRedirectPath = isMaster ? '/admin' : (ROLE_ROUTES[authoritativeRole] || resolved.redirectPath || '/login');
     const sessionData = {
-      ...resolved.user,
+      ...authoritativeUser,
       uid: firebaseUser.uid,
-      role: resolved.role,
-      companyId: normalizeCompanyId(resolved.user?.companyId || localStorage.getItem('rmc_active_company_v1')),
+      role: authoritativeRole,
+      portalRoute: finalRedirectPath,
+      companyId: normalizeCompanyId(authoritativeUser?.companyId || localStorage.getItem('rmc_active_company_v1')),
       isMasterAdmin: isMaster,
-      originalAdminUser: isMaster ? { ...resolved.user, uid: firebaseUser.uid } : null,
+      originalAdminUser: isMaster ? { ...authoritativeUser, uid: firebaseUser.uid, role: ROLES.ADMIN } : null,
       lastLoginAt: new Date().toISOString(),
       sessionExpiresAt: Date.now() + SESSION_DURATION_MS,
     };
     delete sessionData.password;
+    resolved.redirectPath = finalRedirectPath;
 
     try {
       localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(sessionData));
@@ -558,7 +652,6 @@ export const AuthProvider = ({ children }) => {
     }
 
     // Save/update verified user profile in Cloud Firestore under UID (without password)
-    const isOfflineMockSession = String(firebaseUser.uid || '').startsWith('EMP-');
     if (!isOfflineMockSession) {
       await saveDocumentWithId(COLLECTIONS.USERS, firebaseUser.uid, {
         ...sessionData,

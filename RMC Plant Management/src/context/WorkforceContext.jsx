@@ -30,7 +30,9 @@ import {
   EMPLOYEE_STATUS, 
   validateEmployeeForRegistration,
   createEmployeeFirebaseAuth,
-  saveEmployeeCredentials
+  syncEmployeeLoginDirectory,
+  removeEmployeeLoginDirectory,
+  normalizeText
 } from '../services/employeeAuthService.js';
 import { OFFICIAL_ROLE_ACCOUNTS, isDummyEmployee } from '../data/mockUsers.js';
 import { formatToIndian12Hr, parseTimeToMinutes, getNowIndian12Hr, getLocalIstDateStr } from '../utils/shiftUtils.js';
@@ -1145,7 +1147,7 @@ export const WorkforceProvider = ({ children }) => {
   /* -------------------------------------------------------------
    * 1. EMPLOYEE MANAGEMENT & REGISTRATION VERIFICATION
    * ------------------------------------------------------------- */
-  const addEmployee = (empData) => {
+  const addEmployee = async (empData) => {
     const cleanId = empData.id.trim().toUpperCase();
     const cleanUsername = (empData.username || empData.id).trim().toLowerCase().replace(/^@+/, '');
 
@@ -1156,7 +1158,7 @@ export const WorkforceProvider = ({ children }) => {
     }
 
     // Unique Username check
-    if (empData.username && empData.username.trim()) {
+    if (cleanUsername) {
       const existingUser = data.employees.find(
         (e) => (e.username || '').toLowerCase().replace(/^@+/, '') === cleanUsername && e.id.toLowerCase() !== cleanId.toLowerCase()
       );
@@ -1165,31 +1167,45 @@ export const WorkforceProvider = ({ children }) => {
       }
     }
 
-    const assignedPassword = empData.password || 'Pass@123';
     const assignedStatus = empData.status || EMPLOYEE_STATUS.ACTIVE;
+    const rawPassword = typeof empData.password === 'string' ? empData.password.trim() : '';
+    if (assignedStatus === EMPLOYEE_STATUS.ACTIVE && rawPassword.length < 6) {
+      throw new Error('Please assign a password with at least 6 characters so the employee can log in.');
+    }
+
+    const loginEmail = normalizeText(empData.email || `${cleanUsername || cleanId.toLowerCase()}@smconcretech.com`);
+    let resolvedAuthEmail = loginEmail;
+    let firebaseUid = null;
+
+    // If status is Active, synchronously provision verified Firebase Auth credentials
+    if (assignedStatus === EMPLOYEE_STATUS.ACTIVE) {
+      const authRes = await createEmployeeFirebaseAuth(loginEmail, rawPassword, {
+        fallbackSeed: cleanUsername || cleanId,
+      });
+      if (!authRes.success) {
+        throw new Error(authRes.error || 'Unable to create login account in Firebase Authentication.');
+      }
+      resolvedAuthEmail = authRes.authEmail || loginEmail;
+      firebaseUid = authRes.uid || null;
+    }
 
     const newEmp = {
       ...empData,
       id: cleanId,
       username: cleanUsername,
-      password: assignedPassword,
+      email: loginEmail,
+      authEmail: resolvedAuthEmail,
+      firebaseUid,
+      companyId: activeCompanyId,
       status: assignedStatus,
       salary: Number(empData.salary) || 30000,
       joiningDate: empData.joiningDate || getLocalIstDateStr(),
       shiftId: empData.shiftId || 'SFT-GEN',
     };
+    delete newEmp.password;
 
-    // Store credentials in authoritative vault for 100% reliable local/remote employee logins
-    saveEmployeeCredentials(newEmp, assignedPassword);
-
-    // If status is Active, automatically provision user account in Firebase Auth
+    // Sync users & pre-login lookup directory when Active
     if (newEmp.status === EMPLOYEE_STATUS.ACTIVE) {
-      if (newEmp.email && assignedPassword) {
-        createEmployeeFirebaseAuth(newEmp.email, assignedPassword).catch((authErr) => {
-          console.warn('Firebase Auth employee account provisioning notice:', authErr.message);
-        });
-      }
-
       try {
         const storedUsersRaw = localStorage.getItem('rmc_users_db_v2');
         const currentUsers = storedUsersRaw ? JSON.parse(storedUsersRaw) : [];
@@ -1199,15 +1215,18 @@ export const WorkforceProvider = ({ children }) => {
 
         const userRecord = {
           id: `USR-${cleanId}`,
+          uid: firebaseUid,
+          firebaseUid,
           employeeId: newEmp.id,
           name: newEmp.name,
           username: newEmp.username,
-          password: assignedPassword,
-          email: newEmp.email,
+          email: loginEmail,
+          authEmail: resolvedAuthEmail,
           phone: newEmp.mobile,
           role: newEmp.role,
           department: newEmp.department || 'Operations',
           plantLocation: newEmp.plant || 'Plant Unit #01',
+          companyId: activeCompanyId,
           status: EMPLOYEE_STATUS.ACTIVE,
           mustChangePassword: false,
           avatar: (newEmp.name || 'EM').substring(0, 2).toUpperCase(),
@@ -1222,17 +1241,18 @@ export const WorkforceProvider = ({ children }) => {
         }
         localStorage.setItem('rmc_users_db_v2', JSON.stringify(currentUsers));
 
-        // Save to Firestore without plaintext password
-        const { password: _up, ...cloudUserRecord } = userRecord;
-        saveDocumentWithId(COLLECTIONS.USERS, userRecord.id, cloudUserRecord).catch(() => {});
+        await saveDocumentWithId(COLLECTIONS.USERS, userRecord.id, userRecord).catch(() => {});
+        if (firebaseUid) {
+          await saveDocumentWithId(COLLECTIONS.USERS, firebaseUid, { ...userRecord, id: firebaseUid }).catch(() => {});
+        }
+        await syncEmployeeLoginDirectory(newEmp, resolvedAuthEmail, firebaseUid);
       } catch (err) {
         console.warn('Failed to sync new employee to users store:', err);
       }
     }
 
-    // Save to Cloud Firestore without plaintext password
-    const { password: _p, ...cloudEmp } = newEmp;
-    saveDocumentWithId(COLLECTIONS.EMPLOYEES, newEmp.id, cloudEmp).catch(() => {});
+    // Save employee into scoped Cloud Firestore collection (no plaintext password)
+    await saveDocumentWithId(COLLECTIONS.EMPLOYEES, newEmp.id, newEmp).catch(() => {});
 
     setData((prev) => ({
       ...prev,
@@ -1346,6 +1366,10 @@ export const WorkforceProvider = ({ children }) => {
       }
       localStorage.setItem('rmc_users_db_v2', JSON.stringify(currentUsers));
       saveDocumentWithId(COLLECTIONS.USERS, userRecord.id, userRecord).catch(() => {});
+      if (emp.firebaseUid) {
+        saveDocumentWithId(COLLECTIONS.USERS, emp.firebaseUid, { ...userRecord, id: emp.firebaseUid }).catch(() => {});
+      }
+      syncEmployeeLoginDirectory(updatedEmp, emp.authEmail || emp.email || emp.registeredEmail, emp.firebaseUid).catch(() => {});
     } catch (err) {
       console.warn('Failed to sync approved employee to users store:', err);
     }
@@ -1567,62 +1591,134 @@ export const WorkforceProvider = ({ children }) => {
     });
   };
 
-  const updateEmployee = (id, fields) => {
+  const updateEmployee = async (id, fields) => {
     const cleanId = (id || '').toUpperCase();
+    const existingEmp = data.employees.find((e) => (e.id || '').toUpperCase() === cleanId);
     const cleanFields = { ...fields };
     if (cleanFields.username) {
       cleanFields.username = cleanFields.username.toLowerCase().replace(/^@+/, '').trim();
+      const duplicateUser = data.employees.find(
+        (e) => (e.username || '').toLowerCase().replace(/^@+/, '') === cleanFields.username && (e.id || '').toUpperCase() !== cleanId
+      );
+      if (duplicateUser) {
+        throw new Error(`Username "${cleanFields.username}" is already assigned to ${duplicateUser.name}. Please select a different username.`);
+      }
+    }
+    if (cleanFields.email) {
+      cleanFields.email = normalizeText(cleanFields.email);
     }
 
-    // Save to Vault if password was updated
-    if (cleanFields.password) {
-      saveEmployeeCredentials({ id: cleanId, ...cleanFields }, cleanFields.password);
+    const requestedPassword = typeof cleanFields.password === 'string' ? cleanFields.password.trim() : '';
+    delete cleanFields.password;
+
+    if (requestedPassword && requestedPassword.length < 6) {
+      throw new Error('New password must be at least 6 characters long.');
     }
+
+    const mergedEmp = {
+      ...(existingEmp || {}),
+      id: existingEmp?.id || id,
+      companyId: existingEmp?.companyId || activeCompanyId,
+      ...cleanFields,
+    };
+
+    const loginEmail = normalizeText(
+      mergedEmp.email || mergedEmp.registeredEmail || `${(mergedEmp.username || cleanId).toLowerCase()}@smconcretech.com`
+    );
+    let nextAuthEmail = mergedEmp.authEmail || loginEmail;
+    let nextFirebaseUid = mergedEmp.firebaseUid || null;
+
+    if (requestedPassword) {
+      const hasExistingAuth = Boolean(existingEmp?.firebaseUid || existingEmp?.authEmail);
+      const authRes = await createEmployeeFirebaseAuth(nextAuthEmail, requestedPassword, {
+        fallbackSeed: mergedEmp.username || cleanId,
+        forceNewAlias: hasExistingAuth,
+        allowAliasFallback: true,
+      });
+      if (!authRes.success) {
+        throw new Error(authRes.error || 'Unable to update employee login credentials in Firebase Authentication.');
+      }
+      nextAuthEmail = authRes.authEmail || nextAuthEmail;
+      nextFirebaseUid = authRes.uid || nextFirebaseUid;
+      cleanFields.authEmail = nextAuthEmail;
+      if (nextFirebaseUid) cleanFields.firebaseUid = nextFirebaseUid;
+    }
+
+    const finalUpdatedEmp = {
+      ...mergedEmp,
+      email: loginEmail,
+      authEmail: nextAuthEmail,
+      firebaseUid: nextFirebaseUid,
+    };
+    delete finalUpdatedEmp.password;
 
     // Update in Cloud Firestore (without password)
-    const { password: _p, ...cloudFields } = cleanFields;
-    updateDocument(COLLECTIONS.EMPLOYEES, id, cloudFields).catch(() => {});
+    await updateDocument(COLLECTIONS.EMPLOYEES, id, {
+      ...cleanFields,
+      email: loginEmail,
+      authEmail: nextAuthEmail,
+      ...(nextFirebaseUid ? { firebaseUid: nextFirebaseUid } : {}),
+    }).catch(() => {});
 
     setData((prev) => ({
       ...prev,
-      employees: prev.employees.map((e) => (e.id === id ? { ...e, ...cleanFields } : e)),
+      employees: prev.employees.map((e) => ((e.id || '').toUpperCase() === cleanId ? finalUpdatedEmp : e)),
     }));
 
-    // Sync updated credentials and info to user account store
+    // Sync updated profile, role, and lookup directory to users store & Firestore
     try {
       const storedUsersRaw = localStorage.getItem('rmc_users_db_v2');
-      if (storedUsersRaw) {
-        const currentUsers = JSON.parse(storedUsersRaw);
-        const userIndex = currentUsers.findIndex(
-          (u) => (u.employeeId || '').toUpperCase() === cleanId || u.id === `USR-${cleanId}`
-        );
-        if (userIndex >= 0) {
-          const u = currentUsers[userIndex];
-          currentUsers[userIndex] = {
-            ...u,
-            ...(cleanFields.name && { name: cleanFields.name }),
-            ...(cleanFields.username && { username: cleanFields.username }),
-            ...(cleanFields.email && { email: cleanFields.email }),
-            ...(cleanFields.mobile && { phone: cleanFields.mobile }),
-            ...(cleanFields.role && { role: cleanFields.role }),
-            ...(cleanFields.status && { status: cleanFields.status }),
-            ...(cleanFields.department && { department: cleanFields.department }),
-            ...(cleanFields.plant && { plantLocation: cleanFields.plant }),
-            ...(cleanFields.password && { password: cleanFields.password }),
-          };
-          localStorage.setItem('rmc_users_db_v2', JSON.stringify(currentUsers));
-          const { password: _up, ...cloudUserRecord } = currentUsers[userIndex];
-          updateDocument(COLLECTIONS.USERS, `USR-${cleanId}`, cloudUserRecord).catch(() => {});
-        }
+      const currentUsers = storedUsersRaw ? JSON.parse(storedUsersRaw) : [];
+      const userIndex = currentUsers.findIndex(
+        (u) => (u.employeeId || '').toUpperCase() === cleanId || u.id === `USR-${cleanId}`
+      );
+      const baseUser = userIndex >= 0 ? currentUsers[userIndex] : {};
+      const cloudUserRecord = {
+        ...baseUser,
+        id: `USR-${cleanId}`,
+        uid: nextFirebaseUid || baseUser.uid || null,
+        firebaseUid: nextFirebaseUid || baseUser.firebaseUid || null,
+        employeeId: finalUpdatedEmp.id,
+        name: finalUpdatedEmp.name,
+        username: finalUpdatedEmp.username || cleanId.toLowerCase(),
+        email: loginEmail,
+        authEmail: nextAuthEmail,
+        phone: finalUpdatedEmp.mobile,
+        role: finalUpdatedEmp.role,
+        status: finalUpdatedEmp.status || EMPLOYEE_STATUS.ACTIVE,
+        department: finalUpdatedEmp.department || 'Operations',
+        plantLocation: finalUpdatedEmp.plant || 'Main Plant HQ',
+        companyId: finalUpdatedEmp.companyId || activeCompanyId,
+      };
+      delete cloudUserRecord.password;
+
+      if (userIndex >= 0) {
+        currentUsers[userIndex] = cloudUserRecord;
+      } else {
+        currentUsers.unshift(cloudUserRecord);
       }
+      localStorage.setItem('rmc_users_db_v2', JSON.stringify(currentUsers));
+
+      await saveDocumentWithId(COLLECTIONS.USERS, `USR-${cleanId}`, cloudUserRecord).catch(() => {});
+      if (nextFirebaseUid) {
+        await saveDocumentWithId(COLLECTIONS.USERS, nextFirebaseUid, { ...cloudUserRecord, id: nextFirebaseUid }).catch(() => {});
+      }
+      if (existingEmp) {
+        await removeEmployeeLoginDirectory(existingEmp).catch(() => {});
+      }
+      await syncEmployeeLoginDirectory(finalUpdatedEmp, nextAuthEmail, nextFirebaseUid);
     } catch (err) {
       console.warn('Failed to sync updated employee to users store:', err);
     }
 
-    addAuditLog(`Updated Employee (${id})`, 'Employee Management', `Fields modified: ${Object.keys(fields).join(', ')}`);
+    addAuditLog(`Updated Employee (${id})`, 'Employee Management', `Fields modified: ${Object.keys(cleanFields).join(', ')}`);
+    return finalUpdatedEmp;
   };
 
   const setEmployeeStatus = (id, status) => {
+    const cleanId = (id || '').toUpperCase();
+    const emp = data.employees.find((e) => (e.id || '').toUpperCase() === cleanId);
+
     // Update status in Cloud Firestore
     updateDocument(COLLECTIONS.EMPLOYEES, id, { status }).catch(() => {});
 
@@ -1632,7 +1728,6 @@ export const WorkforceProvider = ({ children }) => {
     }));
 
     try {
-      const cleanId = (id || '').toUpperCase();
       const storedUsersRaw = localStorage.getItem('rmc_users_db_v2');
       if (storedUsersRaw) {
         const currentUsers = JSON.parse(storedUsersRaw);
@@ -1642,8 +1737,14 @@ export const WorkforceProvider = ({ children }) => {
         if (userIndex >= 0) {
           currentUsers[userIndex].status = status;
           localStorage.setItem('rmc_users_db_v2', JSON.stringify(currentUsers));
-          updateDocument(COLLECTIONS.USERS, `USR-${cleanId}`, { status }).catch(() => {});
         }
+      }
+      updateDocument(COLLECTIONS.USERS, `USR-${cleanId}`, { status }).catch(() => {});
+      if (emp?.firebaseUid) {
+        updateDocument(COLLECTIONS.USERS, emp.firebaseUid, { status }).catch(() => {});
+      }
+      if (emp) {
+        syncEmployeeLoginDirectory({ ...emp, status }, emp.authEmail || emp.email, emp.firebaseUid).catch(() => {});
       }
     } catch {
       // ignore
@@ -1702,6 +1803,12 @@ export const WorkforceProvider = ({ children }) => {
       }
       await removeDocument(COLLECTIONS.USERS, `USR-${cleanId}`).catch(() => {});
       await removeDocument(COLLECTIONS.USERS, cleanId).catch(() => {});
+      if (empToDelete?.firebaseUid) {
+        await removeDocument(COLLECTIONS.USERS, empToDelete.firebaseUid).catch(() => {});
+      }
+      if (empToDelete) {
+        await removeEmployeeLoginDirectory(empToDelete).catch(() => {});
+      }
     } catch {
       // ignore
     }

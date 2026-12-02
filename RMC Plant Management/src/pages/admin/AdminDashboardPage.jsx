@@ -377,9 +377,12 @@ export default function AdminDashboardPage() {
   }, [employees, plants, todayAttendanceRecords]);
 
   const handleOpenAddEmp = () => {
+    const rand = Math.floor(100 + Math.random() * 900);
     setEmpForm({
-      id: `EMP-${Math.floor(100 + Math.random() * 900)}`,
+      id: `EMP-${rand}`,
       name: '',
+      username: `emp${rand}`,
+      password: '',
       role: ROLES.PLANT_MANAGER,
       department: 'Batching & Operations',
       plant: plants[0]?.name || 'Main Plant Unit #01',
@@ -396,6 +399,8 @@ export default function AdminDashboardPage() {
     setEmpForm({
       id: emp.id,
       name: emp.name,
+      username: emp.username || emp.id?.toLowerCase() || '',
+      password: '',
       role: emp.role,
       department: emp.department || 'Operations',
       plant: emp.plant || (plants[0]?.name || 'Central Plant'),
@@ -407,7 +412,7 @@ export default function AdminDashboardPage() {
     setShowEditEmpModal(true);
   };
 
-  const handleAddEmployee = (e) => {
+  const handleAddEmployee = async (e) => {
     e.preventDefault();
     if (!empForm.name.trim()) return;
 
@@ -417,26 +422,35 @@ export default function AdminDashboardPage() {
       return;
     }
 
+    const cleanUsername = (empForm.username || empForm.id || '').trim().toLowerCase().replace(/\s+/g, '').replace(/^@+/, '');
+    const assignedPassword = (empForm.password || '').trim();
+    if (empForm.status === 'Active' && assignedPassword.length < 6) {
+      alert('Please enter a login password with at least 6 characters.');
+      return;
+    }
+
     try {
-      const newEmp = addEmployee({
+      const newEmp = await addEmployee({
         id: empForm.id.trim().toUpperCase(),
         name: empForm.name,
+        username: cleanUsername,
+        password: assignedPassword,
         role: empForm.role,
         department: empForm.department,
         plant: empForm.plant,
         status: empForm.status,
         salary: Number(empForm.salary) || 30000,
         mobile: `+91 ${cleanMobile}`,
-        email: empForm.email || `${empForm.name.toLowerCase().replace(/\s+/g, '.')}@smconcretech.com`,
+        email: empForm.email?.trim() || `${cleanUsername || empForm.name.toLowerCase().replace(/\s+/g, '.')}@smconcretech.com`,
       });
       setShowAddEmpModal(false);
-      setToastMessage(`Employee ${newEmp.name} (${newEmp.id}) added successfully!`);
+      setToastMessage(`Employee ${newEmp.name} (${newEmp.id}) added! Username: @${newEmp.username}`);
     } catch (err) {
       alert(err.message);
     }
   };
 
-  const handleSaveEditEmp = (e) => {
+  const handleSaveEditEmp = async (e) => {
     e.preventDefault();
     if (!editingEmp) return;
 
@@ -446,18 +460,36 @@ export default function AdminDashboardPage() {
       return;
     }
 
-    updateEmployee(editingEmp.id, {
-      name: empForm.name,
-      role: empForm.role,
-      department: empForm.department,
-      plant: empForm.plant,
-      status: empForm.status,
-      salary: Number(empForm.salary) || 30000,
-      mobile: `+91 ${cleanMobile}`,
-      email: empForm.email,
-    });
-    setShowEditEmpModal(false);
-    setToastMessage(`Employee ${editingEmp.id} profile updated.`);
+    const nextPassword = (empForm.password || '').trim();
+    if (nextPassword && nextPassword.length < 6) {
+      alert('New password must be at least 6 characters long.');
+      return;
+    }
+
+    const cleanUsername = (empForm.username || editingEmp.username || editingEmp.id).trim().toLowerCase().replace(/\s+/g, '').replace(/^@+/, '');
+
+    try {
+      await updateEmployee(editingEmp.id, {
+        name: empForm.name,
+        username: cleanUsername,
+        ...(nextPassword ? { password: nextPassword } : {}),
+        role: empForm.role,
+        department: empForm.department,
+        plant: empForm.plant,
+        status: empForm.status,
+        salary: Number(empForm.salary) || 30000,
+        mobile: `+91 ${cleanMobile}`,
+        email: empForm.email,
+      });
+      setShowEditEmpModal(false);
+      setToastMessage(
+        nextPassword
+          ? `Employee ${editingEmp.id} updated & new password activated.`
+          : `Employee ${editingEmp.id} profile updated.`
+      );
+    } catch (err) {
+      alert(err.message);
+    }
   };
 
   const handleDeleteEmployee = async (id) => {
@@ -1209,6 +1241,35 @@ export default function AdminDashboardPage() {
                 className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium text-xs focus:bg-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20"
               />
             </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-slate-700 font-bold mb-0.5 text-[11px]">
+                Login Username *
+              </label>
+              <input
+                type="text"
+                required
+                value={empForm.username || ''}
+                onChange={(e) => setEmpForm({ ...empForm, username: e.target.value.toLowerCase().replace(/\s+/g, '') })}
+                placeholder="e.g. ramesh_driver"
+                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-mono font-bold text-xs focus:bg-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-slate-700 font-bold mb-0.5 text-[11px]">
+                Login Password (Min 6 chars) {empForm.status === 'Active' ? '*' : ''}
+              </label>
+              <input
+                type="password"
+                required={empForm.status === 'Active'}
+                minLength={6}
+                value={empForm.password || ''}
+                onChange={(e) => setEmpForm({ ...empForm, password: e.target.value })}
+                placeholder="Assign login password"
+                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-mono font-bold text-xs focus:bg-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20"
+              />
+            </div>
           </div>
 
           <div className="pt-2 flex justify-end gap-2 border-t border-slate-200">
@@ -1369,6 +1430,32 @@ export default function AdminDashboardPage() {
                 value={empForm.email}
                 onChange={(e) => setEmpForm({ ...empForm, email: e.target.value })}
                 className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium text-xs focus:bg-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-slate-700 font-bold mb-0.5 text-[11px]">
+                Login Username *
+              </label>
+              <input
+                type="text"
+                required
+                value={empForm.username || ''}
+                onChange={(e) => setEmpForm({ ...empForm, username: e.target.value.toLowerCase().replace(/\s+/g, '') })}
+                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-mono font-bold text-xs focus:bg-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-slate-700 font-bold mb-0.5 text-[11px]">
+                New Login Password (Optional)
+              </label>
+              <input
+                type="password"
+                value={empForm.password || ''}
+                onChange={(e) => setEmpForm({ ...empForm, password: e.target.value })}
+                placeholder="Leave blank to keep current password"
+                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-mono font-bold text-xs focus:bg-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20"
               />
             </div>
           </div>

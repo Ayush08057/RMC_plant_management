@@ -310,10 +310,14 @@ export default function DeliveryChallansView() {
       const tripList = rawTrips ? JSON.parse(rawTrips) : [];
       const existingTrip = tripList.find(t => t.challanNo === newChallan.challanNo);
       if (!existingTrip) {
+        const matchedDriver = (registeredDrivers || []).find(
+          (d) => d && (d.name || '').trim().toLowerCase() === String(newChallan.driverName || '').trim().toLowerCase()
+        );
         const newTrip = {
           id: `TRP-${Date.now()}`,
           challanNo: newChallan.challanNo,
           vehicleNo: newChallan.vehicleNo || 'Mixer',
+          driverId: matchedDriver?.id || undefined,
           driverName: newChallan.driverName || 'Driver',
           clientName: newChallan.customerName,
           siteName: newChallan.site,

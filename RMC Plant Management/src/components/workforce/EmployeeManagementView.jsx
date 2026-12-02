@@ -37,6 +37,9 @@ import StatusBadge from '../dashboard/StatusBadge';
 import Modal from '../dashboard/Modal';
 import Toast from '../dashboard/Toast';
 import { formatShiftOption } from '../../utils/shiftUtils';
+import { sendPasswordResetEmail } from 'firebase/auth';
+import { auth } from '../../config/firebase';
+import { isSyntheticCompanyEmail } from '../../services/employeeAuthService';
 
 export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) {
   const { user } = useAuth();
@@ -227,7 +230,7 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
     setShowAddModal(true);
   };
 
-  const handleSaveAdd = (e) => {
+  const handleSaveAdd = async (e) => {
     e.preventDefault();
     setFormError(null);
 
@@ -255,10 +258,10 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
     }
 
     try {
-      const generatedEmail = formData.email?.trim() || `${formData.name.toLowerCase().replace(/\s+/g, '.')}@smconcretech.com`;
       const cleanUsername = formData.username.trim().toLowerCase().replace(/\s+/g, '').replace(/^@+/, '');
+      const generatedEmail = formData.email?.trim() || `${cleanUsername || formData.name.toLowerCase().replace(/\s+/g, '.')}@smconcretech.com`;
 
-      addEmployee({
+      await addEmployee({
         id: formData.id,
         name: formData.name,
         username: cleanUsername,
@@ -368,7 +371,7 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
       ...emp,
       mobile: cleanMobile,
       username: emp.username || emp.id?.toLowerCase() || '',
-      password: emp.password || 'Pass@123',
+      password: '',
       emergencyName: emp.emergencyContact?.name || '',
       emergencyRelation: emp.emergencyContact?.relation || '',
       emergencyPhone: (emp.emergencyContact?.phone || '').replace(/\D/g, '').slice(-10),
@@ -376,51 +379,69 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
       accountNo: emp.bankDetails?.accountNo || '',
       ifsc: emp.bankDetails?.ifsc || '',
     });
+    setFormError(null);
     setShowPassword(false);
     setShowEditModal(true);
   };
 
-  const handleSaveEdit = (e) => {
+  const handleSaveEdit = async (e) => {
     e.preventDefault();
     if (!activeEmployee) return;
+    setFormError(null);
 
     const cleanMobile = (formData.mobile || '').replace(/\D/g, '').slice(0, 10);
     if (cleanMobile.length !== 10) {
+      setFormError('Please enter a valid 10-digit mobile number.');
       setToastMessage('⚠️ Please enter a valid 10-digit mobile number.');
       return;
     }
 
+    const nextPassword = (formData.password || '').trim();
+    if (nextPassword && nextPassword.length < 6) {
+      setFormError('New password must be at least 6 characters long.');
+      setToastMessage('⚠️ New password must be at least 6 characters long.');
+      return;
+    }
+
     const cleanUsername = (formData.username || activeEmployee.username || activeEmployee.id).trim().toLowerCase().replace(/\s+/g, '').replace(/^@+/, '');
-    const assignedPassword = formData.password || activeEmployee.password || 'Pass@123';
 
-    updateEmployee(activeEmployee.id, {
-      name: formData.name,
-      username: cleanUsername,
-      password: assignedPassword,
-      mobile: `+91 ${cleanMobile}`,
-      email: formData.email,
-      role: formData.role,
-      department: formData.department,
-      plant: formData.plant,
-      salary: Number(formData.salary),
-      employmentType: formData.employmentType,
-      status: formData.status,
-      shiftId: formData.shiftId,
-      address: formData.address,
-      emergencyContact: {
-        name: formData.emergencyName,
-        relation: formData.emergencyRelation,
-        phone: formData.emergencyPhone,
-      },
-      bankDetails: {
-        bankName: formData.bankName,
-        accountNo: formData.accountNo,
-        ifsc: formData.ifsc,
-      },
-    });
+    try {
+      await updateEmployee(activeEmployee.id, {
+        name: formData.name,
+        username: cleanUsername,
+        ...(nextPassword ? { password: nextPassword } : {}),
+        mobile: `+91 ${cleanMobile}`,
+        email: formData.email,
+        role: formData.role,
+        department: formData.department,
+        plant: formData.plant,
+        salary: Number(formData.salary),
+        employmentType: formData.employmentType,
+        status: formData.status,
+        shiftId: formData.shiftId,
+        address: formData.address,
+        emergencyContact: {
+          name: formData.emergencyName,
+          relation: formData.emergencyRelation,
+          phone: formData.emergencyPhone,
+        },
+        bankDetails: {
+          bankName: formData.bankName,
+          accountNo: formData.accountNo,
+          ifsc: formData.ifsc,
+        },
+      });
 
-    setShowEditModal(false);
-    setToastMessage(`Employee profile ${activeEmployee.id} updated with username @${cleanUsername}.`);
+      setShowEditModal(false);
+      setToastMessage(
+        nextPassword
+          ? `Employee ${activeEmployee.id} updated & new password activated for @${cleanUsername}.`
+          : `Employee profile ${activeEmployee.id} updated with username @${cleanUsername}.`
+      );
+    } catch (err) {
+      setFormError(err.message);
+      setToastMessage(`⚠️ ${err.message}`);
+    }
   };
 
   // Table Columns
@@ -1085,6 +1106,12 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
         maxWidth="max-w-4xl"
       >
         <form onSubmit={handleSaveEdit} className="space-y-2 sm:space-y-2.5">
+          {formError && (
+            <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{formError}</span>
+            </div>
+          )}
           <div className="grid grid-cols-2 md:grid-cols-3 gap-2 text-xs">
             <div>
               <label className="text-slate-700 font-bold block mb-0.5 text-[11px]">Full Name *</label>
@@ -1186,13 +1213,31 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
               </div>
 
               <div>
-                <label className="text-slate-700 font-bold block mb-0.5 text-[11px]">Password</label>
+                <div className="flex items-center justify-between mb-0.5">
+                  <label className="text-slate-700 font-bold text-[11px]">New Password (Optional)</label>
+                  {activeEmployee?.email && !isSyntheticCompanyEmail(activeEmployee.email) && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await sendPasswordResetEmail(auth, activeEmployee.authEmail || activeEmployee.email);
+                          setToastMessage(`Password reset email sent to ${activeEmployee.email}`);
+                        } catch (err) {
+                          setToastMessage(`⚠️ ${err.message}`);
+                        }
+                      }}
+                      className="text-[10px] font-bold text-blue-700 hover:underline cursor-pointer"
+                    >
+                      Send Reset Email
+                    </button>
+                  )}
+                </div>
                 <div className="relative">
                   <input
                     type={showPassword ? 'text' : 'password'}
-                    required
                     value={formData.password}
                     onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                    placeholder="Leave blank to keep current password"
                     className="w-full pl-2.5 pr-8 py-1.5 rounded-lg bg-white border border-blue-300 text-slate-900 font-mono font-bold text-xs focus:border-blue-600 focus:ring-1 focus:ring-blue-500/20 shadow-2xs"
                   />
                   <button
@@ -1360,7 +1405,7 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
                   <div>
                     <span className="text-[10px] text-slate-500 block">{t('Password')}:</span>
                     <span className="font-mono font-bold text-slate-900 bg-white px-2 py-0.5 rounded-lg border border-amber-300 inline-block shadow-2xs">
-                      {showPassword ? (activeEmployee.password || 'Pass@123') : '••••••••••••'}
+                      {showPassword ? (activeEmployee.password || 'Encrypted in Firebase Auth') : '••••••••••••'}
                     </span>
                   </div>
                   <button

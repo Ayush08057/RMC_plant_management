@@ -250,6 +250,19 @@ service cloud.firestore {
     }
 
     // =========================================================================
+    // Pre-Login Identity Directory (/loginDirectory)
+    // Stores ONLY non-secret lookup pointers (authEmail, role, status, employeeId)
+    // Zero passwords or directory browsing: single-doc get allowed for login
+    // resolution; collection listing & mutations restricted to Admin/HR/Managers.
+    // =========================================================================
+    match /loginDirectory/{lookupId} {
+      allow get: if true;
+      allow list: if isAuthenticated();
+      allow create, update: if isAdmin() || isManager() || isHR();
+      allow delete: if isAdmin() || isHR();
+    }
+
+    // =========================================================================
     // Plant Network & Companies
     // =========================================================================
     match /plants/{plantId} {

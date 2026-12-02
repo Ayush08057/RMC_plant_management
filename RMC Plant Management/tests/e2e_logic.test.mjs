@@ -5,7 +5,11 @@ import { normalizeBill } from '../src/utils/billingPayments.js';
 import { generateSalesTallyXml, generateReceiptsTallyXml, generatePurchasesTallyXml } from '../src/utils/tallyXmlGenerator.js';
 import { cleanRawRoutePipeline, calculateAccurateRouteDistanceKm } from '../src/utils/routeCleanUtils.js';
 import { ROLES, ROLE_ROUTES, isAdminPerson } from '../src/data/mockUsers.js';
-import { resolveLoginIdentity } from '../src/services/employeeAuthService.js';
+import {
+  resolveLoginIdentity,
+  buildLoginDirectoryKeys,
+  buildLoginDirectoryLookupCandidates,
+} from '../src/services/employeeAuthService.js';
 
 let passed = 0;
 let failed = 0;
@@ -167,6 +171,48 @@ test('Admin aliases & official accounts strictly resolve to /admin while preserv
   assert.equal(ROLE_ROUTES[ROLES.ADMIN], '/admin');
   assert.equal(isAdminPerson({ role: ROLES.ADMIN }), true);
   assert.equal(isAdminPerson({ role: ROLES.PLANT_MANAGER }), false);
+});
+
+// 7. Strict Multi-Employee Login & Role Lookup Tests
+test('Unknown email never defaults to Plant Manager and custom employees resolve strictly to assigned role', () => {
+  const unknown = resolveLoginIdentity('stranger@gmail.com', [], []);
+  assert.equal(unknown.found, false);
+  assert.equal(unknown.isEmailFormat, true);
+
+  const customEmp = {
+    id: 'EMP-868',
+    username: 'abc',
+    name: 'ABC Driver',
+    role: ROLES.DRIVER,
+    email: 'abc@smconcretech.com',
+    authEmail: 'abc.r123@smconcretech.com',
+    mobile: '+91 9373488061',
+    status: 'Active',
+  };
+
+  for (const id of ['abc', '@abc', 'EMP-868', '9373488061', 'abc@smconcretech.com']) {
+    const res = resolveLoginIdentity(id, [customEmp], []);
+    assert.equal(res.found, true, `Expected ${id} to resolve`);
+    assert.equal(res.role, ROLES.DRIVER);
+    assert.equal(res.redirectPath, '/driver');
+    assert.equal(res.authEmail, 'abc.r123@smconcretech.com');
+    assert.equal(res.assignedPassword, '');
+  }
+
+  const keys = buildLoginDirectoryKeys({
+    employeeId: 'EMP-868',
+    username: '@abc',
+    email: 'abc@smconcretech.com',
+    authEmail: 'abc.r123@smconcretech.com',
+    mobile: '+91 9373488061',
+  });
+  assert.ok(keys.includes('id_EMP-868'));
+  assert.ok(keys.includes('user_abc'));
+  assert.ok(keys.includes('email_abc@smconcretech.com'));
+  assert.ok(keys.includes('phone_9373488061'));
+
+  assert.ok(buildLoginDirectoryLookupCandidates('@abc').includes('user_abc'));
+  assert.ok(buildLoginDirectoryLookupCandidates('9373488061').includes('phone_9373488061'));
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

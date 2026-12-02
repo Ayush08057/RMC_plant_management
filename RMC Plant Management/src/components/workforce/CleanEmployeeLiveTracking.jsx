@@ -38,6 +38,26 @@ export const ALLOWED_LIVE_TRACKING_CANONICAL_IDS = new Set([
   'SS-001',
 ]);
 
+const ALLOWED_LIVE_TRACKING_ROLES = new Set([
+  'Driver',
+  'Plant Manager',
+  'Plant Incharge',
+  'Operator',
+  'Dispatcher',
+  'QC Engineer',
+  'Site Supervisor',
+  'Supervisor',
+  'Accountant',
+]);
+
+function isAllowedLiveTrackingStaff(person) {
+  if (!person || isDummyEmployee(person) || isAdminPerson(person)) return false;
+  const cid = resolveCanonicalEmployeeId(person.employeeId || person.id || '');
+  if (ALLOWED_LIVE_TRACKING_CANONICAL_IDS.has(cid)) return true;
+  const role = String(person.role || person.designation || '').trim();
+  return ALLOWED_LIVE_TRACKING_ROLES.has(role);
+}
+
 /**
  * Safely extracts cached workforce records from localStorage to ensure zero missing staff
  */
@@ -63,11 +83,7 @@ function getCachedStaffFallback() {
       }
     }
   } catch {}
-  return list.filter((p) => {
-    if (!p || isDummyEmployee(p) || isAdminPerson(p)) return false;
-    const cid = resolveCanonicalEmployeeId(p.employeeId || p.id || '');
-    return ALLOWED_LIVE_TRACKING_CANONICAL_IDS.has(cid);
-  });
+  return list.filter((p) => isAllowedLiveTrackingStaff(p));
 }
 
 export default function CleanEmployeeLiveTracking() {
@@ -92,11 +108,10 @@ export default function CleanEmployeeLiveTracking() {
     const map = new Map();
 
     const addPerson = (person) => {
-      if (!person || isAdminPerson(person) || isDummyEmployee(person)) return;
+      if (!isAllowedLiveTrackingStaff(person)) return;
       const rawId = (person.employeeId || person.id || '').toString().trim().toUpperCase();
       if (!rawId) return;
-      const canonicalKey = resolveCanonicalEmployeeId(rawId);
-      if (!canonicalKey || !ALLOWED_LIVE_TRACKING_CANONICAL_IDS.has(canonicalKey)) return;
+      const canonicalKey = resolveCanonicalEmployeeId(rawId) || rawId;
 
       const existing = map.get(canonicalKey);
       if (!existing) {
@@ -227,11 +242,7 @@ export default function CleanEmployeeLiveTracking() {
       return a.name.localeCompare(b.name);
     });
 
-    // Strictly guarantee that ONLY the 7 authorized operational workforce accounts are shown
-    return staffArray.filter((e) => {
-      const cId = resolveCanonicalEmployeeId(e.employeeId || e.id);
-      return ALLOWED_LIVE_TRACKING_CANONICAL_IDS.has(cId);
-    });
+    return staffArray.filter((e) => isAllowedLiveTrackingStaff(e));
   }, [employees, allUsers, user, attendance, trips, selectedDate, activeCompanyId]);
 
   // 4. Filtered dropdown list based on search
