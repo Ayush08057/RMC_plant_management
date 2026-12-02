@@ -229,7 +229,7 @@ export default function LiveInteractiveMap({
   const [inputApiKey, setInputApiKey] = useState(leafletApiKey);
   const [keySavedToast, setKeySavedToast] = useState(false);
   // Default false so true hardware GPS path renders cleanly without artificial OSRM street loops
-  const [roadSnapEnabled, setRoadSnapEnabled] = useState(true);
+  const [roadSnapEnabled, setRoadSnapEnabled] = useState(false);
   const lastFetchedStopsKeyRef = useRef('');
   const requestSeqRef = useRef(0);
   const [snappedRouteState, setSnappedRouteState] = useState(null);
@@ -489,7 +489,12 @@ export default function LiveInteractiveMap({
       }
     }
 
-    if (roadSnapEnabled && pointsToSnap.length > 1) {
+    const maxSnapSpanMeters = pointsToSnap.reduce((maxD, pt) => {
+      const d = getDistanceMeters(pointsToSnap[0].lat, pointsToSnap[0].lng, pt.lat, pt.lng);
+      return d > maxD ? d : maxD;
+    }, 0);
+
+    if (roadSnapEnabled && pointsToSnap.length > 1 && maxSnapSpanMeters >= 150) {
       fetchRoadSnappedRoute(pointsToSnap)
         .then((res) => {
           if (!isCancelled && res) {
@@ -650,8 +655,12 @@ export default function LiveInteractiveMap({
       appendPointIfDistinct(displayLat, displayLng);
     }
 
-    // 1. Draw the complete travelled route line along real roads
-    const shouldDrawTrail = rawLatLngs.length > 1;
+    // 1. Draw the travelled route line only once actual spatial movement (>= 120m from Punch-In) occurs
+    const maxRawSpanMeters = rawLatLngs.reduce((maxD, pt) => {
+      const d = getDistanceMeters(rawLatLngs[0][0], rawLatLngs[0][1], pt[0], pt[1]);
+      return d > maxD ? d : maxD;
+    }, 0);
+    const shouldDrawTrail = rawLatLngs.length > 1 && maxRawSpanMeters >= 120;
     let drawnPolylineCoords = rawLatLngs;
     if (shouldDrawTrail) {
       const isRoadSnapped = Boolean(roadSnapEnabled && snappedRouteState && snappedRouteState.snapped && snappedRouteState.coords.length > 1);

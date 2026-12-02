@@ -215,5 +215,26 @@ test('Unknown email never defaults to Plant Manager and custom employees resolve
   assert.ok(buildLoginDirectoryLookupCandidates('9373488061').includes('phone_9373488061'));
 });
 
+// 8. Indoor Stationary Drift Collapse Test
+test('cleanRawRoutePipeline collapses indoor building GPS drift (~92 zig-zag bounces) to 0 km', () => {
+  const baseTs = Date.parse('2026-12-02T10:30:00.000Z'); // 04:00 PM IST
+  const trail = [{ lat: 16.8458, lng: 74.5986, category: 'Punch-In Location', ts: baseTs }];
+  // Simulate 92 bounces within ~60-85m across a concrete building
+  for (let i = 1; i <= 92; i++) {
+    const dLat = (i % 2 === 0 ? 0.00045 : -0.00035);
+    const dLng = (i % 3 === 0 ? 0.00050 : -0.00040);
+    trail.push({
+      lat: 16.8458 + dLat,
+      lng: 74.5986 + dLng,
+      category: 'En Route',
+      ts: baseTs + i * 70000,
+    });
+  }
+  const cleaned = cleanRawRoutePipeline(trail);
+  const km = calculateAccurateRouteDistanceKm(cleaned);
+  assert.equal(cleaned.length, 1, `Expected indoor drift collapsed to 1 anchor, got ${cleaned.length}`);
+  assert.equal(km, 0, `Expected 0 km stationary distance, got ${km} km`);
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
 if (failed > 0) process.exit(1);

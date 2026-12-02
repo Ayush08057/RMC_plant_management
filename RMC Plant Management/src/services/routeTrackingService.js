@@ -4,7 +4,7 @@
  */
 
 import { calculateDistanceMeters, resolveSangliLandmark } from '../utils/sangliGeofence';
-import { filterGeographicOutliers, filterGpsSpikes } from '../utils/routeCleanUtils';
+import { filterGeographicOutliers, filterGpsSpikes, cleanRawRoutePipeline } from '../utils/routeCleanUtils';
 import { getLocalIstDateStr } from '../utils/shiftUtils';
 import { subscribeCloudStore, pushCloudStore } from './cloudSyncService';
 
@@ -284,19 +284,21 @@ export function getEmployeeRouteDetails(employee, liveGps = null) {
     };
   }
 
-  // 4. Filter any wild geographic outliers & GPS teleport spikes (> 40km outlier or > 120 km/h spike)
+  // 4. Filter geographic outliers, GPS spikes, and indoor stationary drift (anti-spider cleaning)
+  let wasCollapsedStationary = false;
   if (stops.length > 1) {
-    stops = filterGeographicOutliers(stops, 40000);
-  }
-  if (stops.length > 2) {
-    stops = filterGpsSpikes(stops, 150);
+    const beforeCount = stops.length;
+    stops = cleanRawRoutePipeline(stops);
+    if (beforeCount >= 2 && stops.length <= 1) {
+      wasCollapsedStationary = true;
+    }
   }
 
-  // 5. Calculate accurate cumulative kilometer distances across all stops
+  // 5. Calculate accurate cumulative kilometer distances across all cleaned stops
   let cumulativeDist = 0.0;
   for (let i = 0; i < stops.length; i++) {
     stops[i].stopNo = i + 1;
-    if (i === 0) {
+    if (i === 0 || wasCollapsedStationary) {
       stops[i].distanceKm = 0.0;
       stops[i].legKm = 0.0;
     } else {
@@ -309,15 +311,19 @@ export function getEmployeeRouteDetails(employee, liveGps = null) {
     }
   }
 
-  const polylineCoords = stops.length >= 2 ? stops.map((s) => [Number(s.lat), Number(s.lng)]) : [];
+  const polylineCoords = (!wasCollapsedStationary && stops.length >= 2)
+    ? stops.map((s) => [Number(s.lat), Number(s.lng)])
+    : [];
   const recordedDistance = Number(employee.totalDistanceKm || employee.record?.totalDistanceKm);
   const cleanCumulativeKm = Number(cumulativeDist.toFixed(1));
-  // Prefer geometrically cleaned route distance when stops >= 2; reject corrupt spikes (> 2.5x route + 20km or > 350km)
-  const isRecordedPlausible = !isNaN(recordedDistance) && recordedDistance > 0 && recordedDistance <= 350 &&
+  // Prefer geometrically cleaned route distance when stops >= 2; force 0.0 when stationary inside one building
+  const isRecordedPlausible = !wasCollapsedStationary && !isNaN(recordedDistance) && recordedDistance > 0 && recordedDistance <= 350 &&
     (cleanCumulativeKm <= 0 || recordedDistance <= cleanCumulativeKm * 2.5 + 20);
-  const totalDistanceKm = stops.length >= 2
-    ? cleanCumulativeKm
-    : (isRecordedPlausible ? Number(recordedDistance.toFixed(1)) : cleanCumulativeKm);
+  const totalDistanceKm = wasCollapsedStationary
+    ? 0.0
+    : (stops.length >= 2
+      ? cleanCumulativeKm
+      : (isRecordedPlausible ? Number(recordedDistance.toFixed(1)) : cleanCumulativeKm));
   const visitedStopsCount = stops.filter((s) => s.status !== 'Current Stop' && s.status !== 'Current Location').length;
 
   return {

@@ -2706,15 +2706,19 @@ export const WorkforceProvider = ({ children }) => {
     const dist = lastStop ? calculateDistanceMeters(lastStop.lat, lastStop.lng, locationData.lat, locationData.lng) : 999;
     const nowMs = locationData.timestamp ? (Date.parse(locationData.timestamp) || Date.now()) : Date.now();
     const accMeters = Number(locationData.accuracy);
-    const isCoarseFix = Number.isFinite(accMeters) && accMeters > 250;
+    const hasAcc = Number.isFinite(accMeters) && accMeters > 0;
+    // Initial anchor accepts <= 250m accuracy; movement waypoints strictly require <= 80m accuracy
+    // and displacement greater than both 75m and 1.2x GPS accuracy error circle to avoid indoor jitter.
+    const isCoarseFix = hasAcc && (existingTrail.length === 0 ? accMeters > 250 : accMeters > 80);
+    const minMoveThresholdMeters = hasAcc ? Math.max(75, Math.round(accMeters * 1.2)) : 75;
     const lastTs = lastStop ? resolveStopTimestampMs(lastStop, target.date || today) : 0;
     const secsSinceLast = lastTs > 0 ? Math.abs(nowMs - lastTs) / 1000 : 0;
     const isImpossibleJump = lastStop && (dist > 30000 || (dist > 500 && secsSinceLast > 0 && (dist / secsSinceLast) * 3.6 > 140));
 
     let newTrail = existingTrail;
     let trailChanged = false;
-    // Only append a new movement stop when moved >= 25m, accuracy <= 250m, and speed/jump is physically plausible
-    if (!isCoarseFix && !isImpossibleJump && (dist >= 25 || existingTrail.length === 0)) {
+    // Only append a new movement stop when moved beyond error-adjusted threshold and speed/jump is physically plausible
+    if (!isCoarseFix && !isImpossibleJump && (dist >= minMoveThresholdMeters || existingTrail.length === 0)) {
       const timeNow = getNowIndian12Hr(false);
       const prevKm = lastStop?.distanceKm || 0;
       const addKm = lastStop ? Number((dist / 1000).toFixed(2)) : 0;

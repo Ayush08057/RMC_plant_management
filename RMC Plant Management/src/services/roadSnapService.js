@@ -227,14 +227,19 @@ export async function fetchRoadSnappedRoute(stops) {
     };
   }
 
-  // Calculate total straight-line distance across significant stops
+  // Calculate total straight-line distance & spatial span from origin across significant stops
   let rawPathMeters = 0;
-  for (let i = 0; i < significantStops.length - 1; i++) {
-    rawPathMeters += haversineMeters(significantStops[i], significantStops[i + 1]);
+  let maxSpanFromOriginMeters = 0;
+  for (let i = 0; i < significantStops.length; i++) {
+    const span = haversineMeters(significantStops[0], significantStops[i]);
+    if (span > maxSpanFromOriginMeters) maxSpanFromOriginMeters = span;
+    if (i > 0) {
+      rawPathMeters += haversineMeters(significantStops[i - 1], significantStops[i]);
+    }
   }
 
-  // If movement is negligible (< 30m total), return direct point
-  if (rawPathMeters < 30) {
+  // Skip OSRM driving directions if employee stayed stationary within a ~150m building/yard radius
+  if (rawPathMeters < 30 || maxSpanFromOriginMeters < 150) {
     return {
       coords: validStops.map((s) => [Number(s.lat), Number(s.lng)]),
       distanceKm: 0.0,

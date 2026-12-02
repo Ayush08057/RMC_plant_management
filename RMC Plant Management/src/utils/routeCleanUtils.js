@@ -200,12 +200,20 @@ export function filterGpsSpikes(points, maxDistMeters = 120) {
       const tNext = getPointTimestampMs(next);
       const dtWindowSec = tPrev && tNext ? Math.abs(tNext - tPrev) / 1000 : 0;
 
-      const isBriefBounce =
+      const isShortMultipathBounce =
         dtWindowSec > 0 &&
-        dtWindowSec <= 180 &&
-        dPrevCurr > 1500 &&
-        dCurrNext > 1500 &&
-        dPrevNext < (dPrevCurr + dCurrNext) * 0.35;
+        dtWindowSec <= 300 &&
+        dPrevCurr > 100 &&
+        dCurrNext > 100 &&
+        dPrevNext <= 90;
+
+      const isBriefBounce =
+        isShortMultipathBounce ||
+        (dtWindowSec > 0 &&
+          dtWindowSec <= 180 &&
+          dPrevCurr > 1500 &&
+          dCurrNext > 1500 &&
+          dPrevNext < (dPrevCurr + dCurrNext) * 0.35);
 
       if (isBriefBounce) {
         removedAny = true;
@@ -341,6 +349,37 @@ export function calculateAccurateRouteDistanceKm(cleanedPoints) {
 }
 
 /**
+ * Collapses leading/full-shift indoor stationary GPS drift within buildingRadiusMeters of the shift start.
+ * If the employee never left buildingRadiusMeters, returns the start anchor (and Punch-Out snapped to 0 km if ended).
+ */
+export function collapseStationaryOriginDrift(points, buildingRadiusMeters = 120) {
+  if (!Array.isArray(points) || points.length <= 1) return points || [];
+  const anchor = points[0];
+  let firstExitIdx = -1;
+  for (let i = 1; i < points.length; i++) {
+    if (getHaversineDistanceMeters(anchor, points[i]) > buildingRadiusMeters) {
+      firstExitIdx = i;
+      break;
+    }
+  }
+
+  // Never left the stationary building/plant radius
+  if (firstExitIdx === -1) {
+    const lastPt = points[points.length - 1];
+    if (lastPt !== anchor && isProtectedShiftEndpoint(lastPt) && (lastPt.category === 'Punch-Out Location' || lastPt.status === 'Punch-Out Station')) {
+      return [
+        { ...anchor, stopNo: 1, distanceKm: 0.0, legKm: 0.0 },
+        { ...lastPt, stopNo: 2, distanceKm: 0.0, legKm: 0.0 },
+      ];
+    }
+    return [{ ...anchor, stopNo: 1, distanceKm: 0.0, legKm: 0.0 }];
+  }
+
+  // Strip intermediate indoor pre-departure drift before first real exit
+  return [anchor, ...points.slice(firstExitIdx)];
+}
+
+/**
  * Master Pipeline: Transforms raw GPS breadcrumbs into a clean, sharp, non-spider trajectory
  */
 export function cleanRawRoutePipeline(rawTrail) {
@@ -349,14 +388,18 @@ export function cleanRawRoutePipeline(rawTrail) {
   // Step 0: Prune extreme geographic anomalies / fake fallback jumps (> 50 km from route cluster)
   let step0 = filterGeographicOutliers(rawTrail, 50000);
 
-  // Step 1: Remove impossible GPS teleports
+  // Step 1: Remove impossible GPS teleports & indoor multipath bounces
   let step1 = filterGpsSpikes(step0, 120);
 
-  // Step 2: Collapse 10-15+ minute stops into stationary centroids (NO SPIDERS)
-  let step2 = filterStayPoints(step1, 25, 180000); // 25 meters radius, min 3 minutes
+  // Step 1b: Collapse stationary indoor origin drift (< 120m from Punch-In)
+  step1 = collapseStationaryOriginDrift(step1, 120);
+  if (step1.length < 2) return step1;
 
-  // Step 3: Strip stationary noise
-  let step3 = filterStationaryNoise(step2, 12);
+  // Step 2: Collapse prolonged stationary halts within 60m into clean centroids (NO SPIDERS)
+  let step2 = filterStayPoints(step1, 60, 180000); // 60 meters radius, min 3 minutes
+
+  // Step 3: Strip stationary noise (< 40m)
+  let step3 = filterStationaryNoise(step2, 40);
 
   // Step 4: Re-calculate progressive distanceKm for every waypoint
   let cumDistanceMeters = 0;
