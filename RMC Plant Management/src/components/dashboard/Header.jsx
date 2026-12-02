@@ -228,9 +228,9 @@ export default function Header({ onOpenSidebar, onToggleSidebar, isSidebarOpen =
 
   return (
     <>
-      <header className="sticky top-0 z-40 h-14 w-full bg-white/75 backdrop-blur-xl border-b border-white/80 ring-1 ring-slate-900/[0.04] shadow-[0_4px_20px_-2px_rgba(0,0,0,0.03)] flex items-center justify-between px-3 sm:px-5 lg:px-6 gap-2 sm:gap-4 shrink-0">
+      <header className="sticky top-0 z-40 h-14 w-full bg-white/75 backdrop-blur-xl border-b border-white/80 ring-1 ring-slate-900/[0.04] shadow-[0_4px_20px_-2px_rgba(0,0,0,0.03)] flex items-center justify-between px-2.5 sm:px-5 lg:px-6 gap-1.5 sm:gap-4 shrink-0">
         {/* Left: Sidebar Toggle & Workspace Selector */}
-        <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 max-w-[55%] sm:max-w-none">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1">
           {/* Mobile-only menu toggle (hidden on desktop) */}
           <button
             type="button"
@@ -243,7 +243,7 @@ export default function Header({ onOpenSidebar, onToggleSidebar, isSidebarOpen =
           </button>
 
           {/* Plant / Company Selector */}
-          <div className="relative min-w-0" ref={companyDropdownRef}>
+          <div className="relative min-w-0 max-w-full" ref={companyDropdownRef}>
             <button
               type="button"
               id="company-selector-button"
@@ -255,10 +255,10 @@ export default function Header({ onOpenSidebar, onToggleSidebar, isSidebarOpen =
                 setShowPlantPicker((prev) => !prev);
                 setShowNotifications(false);
               }}
-              className="flex items-center gap-2 px-2.5 py-1.5 sm:px-3 sm:py-1.5 rounded-xl bg-white/70 hover:bg-white/95 backdrop-blur-md border border-white/80 ring-1 ring-slate-900/[0.04] text-slate-900 transition-all cursor-pointer shadow-2xs min-w-0"
+              className="flex items-center gap-1.5 sm:gap-2 px-2 py-1 sm:px-3 sm:py-1.5 rounded-xl bg-white/70 hover:bg-white/95 backdrop-blur-md border border-white/80 ring-1 ring-slate-900/[0.04] text-slate-900 transition-all cursor-pointer shadow-2xs min-w-0 max-w-full"
               title={`Active: ${selectedCompany.name} • Click to switch, add, or delete company`}
             >
-              <div className="w-6 h-6 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0 overflow-hidden">
+              <div className="w-5 h-5 sm:w-6 sm:h-6 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0 overflow-hidden">
                 <img 
                   src={selectedCompany?.logo || defaultLogo} 
                   alt={selectedCompany.name} 
@@ -269,8 +269,8 @@ export default function Header({ onOpenSidebar, onToggleSidebar, isSidebarOpen =
                   }}
                 />
               </div>
-              <div className="text-left min-w-0">
-                <span className="text-xs sm:text-sm font-bold text-slate-900 block leading-tight truncate max-w-[100px] xs:max-w-[140px] sm:max-w-[200px] md:max-w-none">
+              <div className="text-left min-w-0 flex-1">
+                <span className="text-[11px] sm:text-sm font-bold text-slate-900 block leading-tight truncate max-w-[92px] xs:max-w-[130px] sm:max-w-[200px] md:max-w-none">
                   {selectedCompany.name}
                 </span>
                 <span className="text-[11px] text-slate-500 font-normal hidden sm:flex items-center gap-1">

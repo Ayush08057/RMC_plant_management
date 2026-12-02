@@ -113,15 +113,15 @@ export default function SiteSupervisorDashboardPage() {
     {
       header: 'Dispatch ID',
       accessor: 'dispatchId',
-      render: (row) => <span className="font-mono text-orange-400 font-bold">{row.dispatchId}</span>
+      render: (row) => <span className="font-mono text-orange-700 font-bold">{row.dispatchId}</span>
     },
     {
       header: 'Vehicle & Driver',
       accessor: 'vehicle',
       render: (row) => (
         <div>
-          <div className="font-bold text-white text-xs">{row.vehicle}</div>
-          <div className="text-[11px] text-slate-400">{row.driver}</div>
+          <div className="font-bold text-slate-900 text-xs">{row.vehicle}</div>
+          <div className="text-[11px] text-slate-500">{row.driver}</div>
         </div>
       )
     },
@@ -131,11 +131,11 @@ export default function SiteSupervisorDashboardPage() {
       render: (row) => (
         <div>
           <span className="px-1.5 py-0.5 rounded bg-amber-100/80 text-amber-900 border border-amber-300/80 font-mono text-[10px] font-semibold">{row.grade}</span>
-          <span className="font-bold text-white font-mono ml-2 text-xs">{row.qty}</span>
+          <span className="font-bold text-slate-900 font-mono ml-2 text-xs">{row.qty}</span>
         </div>
       )
     },
-    { header: 'Arrival Time', accessor: 'arrivalTime', className: 'font-mono text-slate-300' },
+    { header: 'Arrival Time', accessor: 'arrivalTime', className: 'font-mono text-slate-700' },
     { header: 'Site Status', accessor: 'status', type: 'status' },
     {
       header: 'Actions',
@@ -146,12 +146,12 @@ export default function SiteSupervisorDashboardPage() {
             <button
               type="button"
               onClick={() => handleConfirmDelivery(row.dispatchId)}
-              className="px-3 py-1.5 rounded-lg text-xs font-bold bg-orange-500 hover:bg-orange-400 text-slate-950 transition-colors shadow-sm"
+              className="px-3 py-1.5 rounded-lg text-xs font-bold bg-orange-600 hover:bg-orange-700 text-white transition-colors shadow-sm cursor-pointer"
             >
               Sign Challan
             </button>
           ) : (
-            <span className="text-[11px] text-emerald-400 font-medium flex items-center gap-1 justify-end">
+            <span className="text-[11px] text-emerald-700 font-semibold flex items-center gap-1 justify-end">
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>Signed</span>
             </span>
@@ -543,7 +543,7 @@ export default function SiteSupervisorDashboardPage() {
         subtitle="Sign electronic challan upon physical inspection."
         icon={CheckCircle2}
       >
-        <div className="space-y-4 text-xs text-slate-300">
+        <div className="space-y-4 text-xs text-slate-700">
           <p className="text-slate-600">
             Verify that mixer drum agitation is intact, mix grade matches project requisition, and slump cone test is within tolerance.
           </p>
@@ -568,7 +568,7 @@ export default function SiteSupervisorDashboardPage() {
               type="button"
               disabled={deliveries.length === 0}
               onClick={() => deliveries[0] && handleConfirmDelivery(deliveries[0].dispatchId)}
-              className="px-5 py-2 rounded-xl text-xs font-bold bg-orange-500 hover:bg-orange-600 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 cursor-pointer transition-colors"
+              className="px-5 py-2 rounded-xl text-xs font-bold bg-orange-600 hover:bg-orange-700 disabled:opacity-50 disabled:cursor-not-allowed text-white cursor-pointer transition-colors"
             >
               Confirm & Sign Challan
             </button>
@@ -585,7 +585,7 @@ export default function SiteSupervisorDashboardPage() {
       >
         <form onSubmit={handleReportIssue} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+            <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
               Issue Description *
             </label>
             <textarea
@@ -601,13 +601,13 @@ export default function SiteSupervisorDashboardPage() {
             <button
               type="button"
               onClick={() => setShowIssueModal(false)}
-              className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100 border border-slate-200"
+              className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100 border border-slate-200 cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white"
+              className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
             >
               Submit Issue
             </button>
@@ -622,11 +622,11 @@ export default function SiteSupervisorDashboardPage() {
         subtitle="Attach proof of slump test, reinforcement rebar, or pour finishing."
         icon={Camera}
       >
-        <div className="space-y-4 text-xs text-slate-300 text-center py-4">
+        <div className="space-y-4 text-xs text-slate-700 text-center py-4">
           <div className="w-16 h-16 rounded-2xl bg-amber-50 border border-dashed border-amber-300 flex items-center justify-center mx-auto text-amber-600">
             <Camera className="w-8 h-8" />
           </div>
-          <p className="text-slate-400 max-w-xs mx-auto">
+          <p className="text-slate-600 max-w-xs mx-auto">
             Take live snapshot or choose image from mobile device storage.
           </p>
           <button
@@ -635,7 +635,7 @@ export default function SiteSupervisorDashboardPage() {
               setShowPhotoModal(false);
               setToastMessage('Site photo uploaded & attached to dispatch record!');
             }}
-            className="px-5 py-2 rounded-xl text-xs font-bold bg-amber-500 text-slate-950 inline-block"
+            className="px-5 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white inline-block cursor-pointer"
           >
             Upload Photo
           </button>

@@ -586,7 +586,7 @@ export default function BatchingSheetsView() {
       {/* Batching Sheets Register Table */}
       <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[980px] text-left text-xs text-slate-700 border-collapse table-fixed">
+          <table className="w-full min-w-[820px] text-left text-xs text-slate-700 border-collapse">
             <thead className="table-header-main bg-gradient-to-r from-[#123B6D] via-[#164785] to-[#1D5FA7] text-white font-mono text-[11px] font-bold uppercase tracking-wider border-b-2 border-[#0B2546]">
               <tr>
                 <th className="py-3 px-3 w-[13%] text-white border-r border-white/20">Sheet # & Time</th>

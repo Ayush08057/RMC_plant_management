@@ -43,6 +43,7 @@ import DailyWorkView from '../../components/workforce/DailyWorkView';
 import LeaveManagementView from '../../components/workforce/LeaveManagementView';
 import AdvanceManagementView from '../../components/workforce/AdvanceManagementView';
 import EmployeeDocumentsView from '../../components/workforce/EmployeeDocumentsView';
+import CleanEmployeeLiveTracking from '../../components/workforce/CleanEmployeeLiveTracking';
 
 export default function DriverDashboardPage() {
   const { user } = useAuth();
@@ -442,6 +443,7 @@ export default function DriverDashboardPage() {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            aria-label="Call Dispatch"
             onClick={() => setToastMessage('Connecting to Plant Dispatcher Hotline...')}
             className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[#1D5FA7] hover:bg-[#123B6D] text-white shadow-2xs flex items-center gap-1.5 transition-colors cursor-pointer"
           >
@@ -529,6 +531,7 @@ export default function DriverDashboardPage() {
         </div>
       )}
       {activeTab === 'shifts' && <ShiftManagementView employeeFilter={currentDriverId} isEmployeeView={true} />}
+      {activeTab === 'live-tracking' && <CleanEmployeeLiveTracking />}
       {activeTab === 'daily-work' && <DailyWorkView employeeFilter={currentDriverId} />}
       {activeTab === 'leaves' && <LeaveManagementView employeeFilter={currentDriverId} />}
       {activeTab === 'advances' && <AdvanceManagementView employeeFilter={currentDriverId} />}
@@ -570,7 +573,7 @@ export default function DriverDashboardPage() {
         </section>
       )}
 
-      {(!['attendance', 'shifts', 'daily-work', 'leaves', 'advances', 'documents', 'profile'].includes(activeTab) || activeTab === 'dashboard') && (
+      {(!['attendance', 'shifts', 'live-tracking', 'daily-work', 'leaves', 'advances', 'documents', 'profile'].includes(activeTab) || activeTab === 'dashboard') && (
         <div className="space-y-6">
           {/* Quick Mobile Attendance Punch Terminal */}
           <section>

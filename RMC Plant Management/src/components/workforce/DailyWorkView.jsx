@@ -494,7 +494,7 @@ export default function DailyWorkView({ employeeFilter = null }) {
                 className="p-1 rounded-lg hover:bg-blue-50 text-slate-400 hover:text-[#1D5FA7] transition-colors cursor-pointer"
                 title="Edit Work Log"
               >
-                <Edit className="w-3.5 h-3.5" />
+                <Edit3 className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"

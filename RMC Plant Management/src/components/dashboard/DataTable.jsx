@@ -323,7 +323,7 @@ export default function DataTable({
                     {searchQuery.trim() ? (
                       <p className="text-xs text-slate-600 mt-1 font-medium">Try refining search terms or clearing the search box</p>
                     ) : (
-                      <p className="text-xs text-slate-500 mt-1 font-medium">{emptySubtext || 'Click "+ Add" to create your first record'}</p>
+                      <p className="text-xs text-slate-500 mt-1 font-medium">{emptySubtext || 'Records added will appear here automatically'}</p>
                     )}
                   </td>
                 </tr>

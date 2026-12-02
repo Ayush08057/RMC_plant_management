@@ -105,13 +105,16 @@ export const AuthProvider = ({ children }) => {
   });
 
   const [pendingFirstLoginUser, setPendingFirstLoginUser] = useState(null);
+  const [firebaseAuthUid, setFirebaseAuthUid] = useState(() => auth.currentUser?.uid || null);
   const [loading, setLoading] = useState(false);
   const [authError, setAuthError] = useState(null);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
-  // Auto-sync all 8 official role accounts to Firebase Cloud Firestore on mount (passwords stripped)
+  // Auto-sync official role accounts & subscribe to users ONLY after Firebase Auth is established
   useEffect(() => {
+    if (!firebaseAuthUid) return;
+
     syncRoleAccountsToFirestore(OFFICIAL_ROLE_ACCOUNTS)
       .then((res) => {
         if (res.success) {
@@ -120,6 +123,22 @@ export const AuthProvider = ({ children }) => {
       })
       .catch((err) => {
         console.warn('Firebase role accounts sync notice:', err.message);
+      });
+
+    fetchCollection(COLLECTIONS.USERS)
+      .then((cloudUsers) => {
+        if (cloudUsers && cloudUsers.length > 0) {
+          setUsers((prev) => {
+            const mergedMap = new Map();
+            sanitizeUsersList(OFFICIAL_ROLE_ACCOUNTS).forEach((u) => mergedMap.set(u.id, u));
+            prev.forEach((u) => mergedMap.set(u.id, u));
+            sanitizeUsersList(cloudUsers).forEach((cu) => mergedMap.set(cu.id, cu));
+            return Array.from(mergedMap.values());
+          });
+        }
+      })
+      .catch((err) => {
+        console.warn('Firestore initial users fetch skipped:', err.message);
       });
 
     // Real-time synchronization of users from Firebase Cloud Firestore across all devices
@@ -140,11 +159,12 @@ export const AuthProvider = ({ children }) => {
     });
 
     return () => typeof unsubUsers === 'function' && unsubUsers();
-  }, []);
+  }, [firebaseAuthUid]);
 
   // Real-time Firebase Authentication listener for session restoration & verification
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      setFirebaseAuthUid(firebaseUser ? firebaseUser.uid : null);
       if (firebaseUser) {
         try {
           let profile = await fetchDocument(COLLECTIONS.USERS, firebaseUser.uid);
@@ -294,43 +314,6 @@ export const AuthProvider = ({ children }) => {
     return () => {
       if (typeof unsubscribe === 'function') unsubscribe();
       if (typeof unsubscribeIdToken === 'function') unsubscribeIdToken();
-    };
-  }, []);
-
-  // Synchronize users from Cloud Firestore in real-time
-  useEffect(() => {
-    // 1. Initial fetch from Firestore
-    fetchCollection(COLLECTIONS.USERS)
-      .then((cloudUsers) => {
-        if (cloudUsers && cloudUsers.length > 0) {
-          setUsers((prev) => {
-            const mergedMap = new Map();
-            sanitizeUsersList(OFFICIAL_ROLE_ACCOUNTS).forEach((u) => mergedMap.set(u.id, u));
-            prev.forEach((u) => mergedMap.set(u.id, u));
-            sanitizeUsersList(cloudUsers).forEach((cu) => mergedMap.set(cu.id, cu));
-            return Array.from(mergedMap.values());
-          });
-        }
-      })
-      .catch((err) => {
-        console.warn('Firestore initial users fetch skipped:', err.message);
-      });
-
-    // 2. Real-time subscription to Firestore users
-    const unsubscribe = subscribeToCollection(COLLECTIONS.USERS, (updatedUsers) => {
-      if (updatedUsers && updatedUsers.length > 0) {
-        setUsers((prev) => {
-          const mergedMap = new Map();
-          sanitizeUsersList(OFFICIAL_ROLE_ACCOUNTS).forEach((u) => mergedMap.set(u.id, u));
-          prev.forEach((u) => mergedMap.set(u.id, u));
-          sanitizeUsersList(updatedUsers).forEach((cu) => mergedMap.set(cu.id, cu));
-          return Array.from(mergedMap.values());
-        });
-      }
-    });
-
-    return () => {
-      if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, []);
 

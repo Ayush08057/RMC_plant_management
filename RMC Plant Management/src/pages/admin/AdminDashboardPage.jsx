@@ -843,7 +843,7 @@ export default function AdminDashboardPage() {
                 </div>
 
                 {/* Center: Live Workforce Telemetry Metrics (Utilizing the Empty Space) */}
-                <div className="flex items-center gap-2 sm:gap-3 overflow-x-auto text-[11px] text-slate-600 font-medium py-0.5">
+                <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 text-[11px] text-slate-600 font-medium py-0.5">
                   <div className="flex items-center gap-1.5 whitespace-nowrap bg-white/80 backdrop-blur-sm px-2.5 py-1 rounded-xl border border-white/80 shadow-2xs">
                     <Truck className="w-3.5 h-3.5 text-blue-500 shrink-0" />
                     <span className="text-slate-500">Drivers:</span>

@@ -223,7 +223,7 @@ export default function SimplePlantManagerHome({ onNavigateTab, onSwitchToAdvanc
           </span>
         </div>
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2 sm:gap-2.5">
           {PRIMARY_ACTIONS.map((item) => {
             const Icon = item.icon;
             return (
@@ -231,7 +231,7 @@ export default function SimplePlantManagerHome({ onNavigateTab, onSwitchToAdvanc
                 key={item.id}
                 type="button"
                 onClick={item.action}
-                className="group relative text-left p-2.5 sm:p-3 rounded-xl bg-white border border-slate-200/90 hover:border-blue-500 hover:shadow-xs transition-all duration-150 cursor-pointer shadow-2xs flex items-start gap-2.5 active:scale-[0.99] min-h-[64px]"
+                className="group relative text-left p-3 rounded-xl bg-white border border-slate-200/90 hover:border-blue-500 hover:shadow-xs transition-all duration-150 cursor-pointer shadow-2xs flex items-start gap-2.5 active:scale-[0.99] min-h-[68px]"
               >
                 {/* Left: Compact Icon */}
                 <div className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 transition-colors ${item.colorClass}`}>
@@ -240,15 +240,15 @@ export default function SimplePlantManagerHome({ onNavigateTab, onSwitchToAdvanc
 
                 {/* Right: Title, Badge, Description */}
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-1">
-                    <h3 className="text-xs sm:text-[12.5px] font-bold text-slate-900 group-hover:text-blue-700 leading-tight truncate">
+                  <div className="flex items-start justify-between gap-1.5">
+                    <h3 className="text-xs sm:text-[12.5px] font-bold text-slate-900 group-hover:text-blue-700 leading-snug line-clamp-2">
                       {item.title}
                     </h3>
-                    <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded font-mono shrink-0 ${item.badgeBg}`}>
+                    <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded font-mono shrink-0 ${item.badgeBg}`}>
                       {item.stepCount}
                     </span>
                   </div>
-                  <p className="text-[10.5px] text-slate-500 line-clamp-1 mt-0.5 leading-snug">
+                  <p className="text-[11px] text-slate-500 line-clamp-2 mt-0.5 leading-snug">
                     {item.desc}
                   </p>
                 </div>

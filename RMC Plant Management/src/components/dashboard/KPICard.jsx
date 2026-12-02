@@ -137,8 +137,8 @@ export default function KPICard({
         />
 
         <div>
-          <div className="flex items-center justify-between gap-1.5">
-            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider leading-tight block truncate font-sans">
+          <div className="flex items-start justify-between gap-1.5">
+            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide leading-snug block line-clamp-2 font-sans">
               {typeof title === 'string' ? t(title) : title}
             </span>
             {Icon && (
@@ -147,15 +147,15 @@ export default function KPICard({
               </div>
             )}
           </div>
-          <div className="text-base sm:text-lg font-bold text-slate-900 tracking-tight font-sans tabular-nums mt-1 mb-0.5 leading-tight">
+          <div className="text-base sm:text-lg font-bold text-slate-900 tracking-tight font-sans tabular-nums mt-1.5 mb-0.5 leading-tight">
             {typeof value === 'string' ? t(value) : value}
           </div>
         </div>
 
         {(subtext || trend) && (
-          <div className={`mt-2 pt-2 border-t ${theme.divider} flex items-center justify-between text-[11px] text-slate-500 gap-1.5 min-w-0`}>
+          <div className={`mt-2 pt-2 border-t ${theme.divider} flex flex-wrap items-center justify-between text-[11px] text-slate-500 gap-x-1.5 gap-y-1 min-w-0`}>
             {subtext && (
-              <span className="text-slate-500 text-[11px] font-medium leading-tight truncate flex-1 min-w-0" title={typeof subtext === 'string' ? t(subtext) : subtext}>
+              <span className="text-slate-500 text-[11px] font-medium leading-snug line-clamp-2 flex-1 min-w-[90px]" title={typeof subtext === 'string' ? t(subtext) : subtext}>
                 {typeof subtext === 'string' ? t(subtext) : subtext}
               </span>
             )}

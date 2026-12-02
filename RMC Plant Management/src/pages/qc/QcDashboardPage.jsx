@@ -23,15 +23,18 @@ import {
 } from 'lucide-react';
 import { MOCK_QC_DATA } from '../../data/mockDashboardData';
 import { useAuth } from '../../context/AuthContext';
+import { useLanguage } from '../../context/LanguageContext';
 import AttendanceManagementView from '../../components/workforce/AttendanceManagementView';
 import DailyWorkView from '../../components/workforce/DailyWorkView';
 import LeaveManagementView from '../../components/workforce/LeaveManagementView';
 import EmployeeDocumentsView from '../../components/workforce/EmployeeDocumentsView';
+import HrReportsView from '../../components/workforce/HrReportsView';
 import RolePersonalAttendanceView from '../../components/workforce/RolePersonalAttendanceView';
 import QcCubeTestingView from '../../components/operations/QcCubeTestingView';
 
 export default function QcDashboardPage() {
   const { user } = useAuth();
+  const { language } = useLanguage();
   const [activeTab, setActiveTabState] = useState(() => {
     try {
       const urlParams = new URLSearchParams(window.location.search);
@@ -117,42 +120,42 @@ export default function QcDashboardPage() {
     {
       header: 'Batch ID',
       accessor: 'batchId',
-      render: (row) => <span className="font-mono text-cyan-400 font-bold">{row.batchId}</span>
+      render: (row) => <span className="font-mono text-cyan-700 font-bold">{row.batchId}</span>
     },
     {
       header: 'Mix Grade / Formula',
       accessor: 'mixGrade',
       render: (row) => (
         <div>
-          <span className="font-semibold text-white block">{row.mixGrade}</span>
-          <span className="text-[10px] text-slate-400 font-mono">IS 10262 Mix Code</span>
+          <span className="font-semibold text-slate-900 block">{row.mixGrade}</span>
+          <span className="text-[10px] text-slate-500 font-mono">IS 10262 Mix Code</span>
         </div>
       )
     },
     { header: 'Pouring Site', accessor: 'site' },
-    { header: 'Volume', accessor: 'qty', className: 'font-mono text-white font-bold' },
+    { header: 'Volume', accessor: 'qty', className: 'font-mono text-slate-900 font-bold' },
     {
       header: 'Test Type & Param',
       accessor: 'testType',
       render: (row) => (
         <div>
-          <div className="font-medium text-slate-200">{row.testType}</div>
-          <div className="text-[11px] font-mono text-slate-400">{row.result}</div>
+          <div className="font-medium text-slate-800">{row.testType}</div>
+          <div className="text-[11px] font-mono text-slate-500">{row.result}</div>
         </div>
       )
     },
-    { header: 'Engineer', accessor: 'qcEngineer', className: 'text-slate-300' },
+    { header: 'Engineer', accessor: 'qcEngineer', className: 'text-slate-700' },
     {
       header: 'QC Result',
       accessor: 'status',
       render: (row) => (
         <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-bold border ${row.status === 'Passed'
-            ? 'bg-emerald-950/70 text-emerald-300 border-emerald-600/50'
+            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
             : row.status === 'Pending'
-              ? 'bg-amber-950/70 text-amber-300 border-amber-600/50'
-              : 'bg-rose-950/70 text-rose-300 border-rose-600/50'
+              ? 'bg-amber-50 text-amber-700 border-amber-200'
+              : 'bg-rose-50 text-rose-700 border-rose-200'
           }`}>
-          <span className={`w-1.5 h-1.5 rounded-full ${row.status === 'Passed' ? 'bg-emerald-400' : row.status === 'Pending' ? 'bg-amber-400' : 'bg-rose-400'
+          <span className={`w-1.5 h-1.5 rounded-full ${row.status === 'Passed' ? 'bg-emerald-500' : row.status === 'Pending' ? 'bg-amber-500' : 'bg-rose-500'
             }`} />
           <span>{row.status}</span>
         </span>
@@ -230,8 +233,9 @@ export default function QcDashboardPage() {
       {activeTab === 'daily-work' && <DailyWorkView />}
       {activeTab === 'leaves' && <LeaveManagementView />}
       {activeTab === 'documents' && <EmployeeDocumentsView />}
+      {activeTab === 'reports' && <HrReportsView />}
 
-      {(!['attendance', 'daily-work', 'leaves', 'documents'].includes(activeTab) || activeTab === 'dashboard') && (
+      {(!['attendance', 'daily-work', 'leaves', 'documents', 'reports'].includes(activeTab) || activeTab === 'dashboard') && (
         <div className="w-full flex-1 flex flex-col space-y-4 pb-6 min-w-0">
           {/* Sub-Navigation Bar for QC */}
           <div className="bg-white border border-[#D4E4F7] rounded-xl p-1.5 shadow-2xs flex items-center justify-between gap-2 overflow-x-auto">
@@ -246,7 +250,7 @@ export default function QcDashboardPage() {
                 }`}
               >
                 <Layers className="w-3.5 h-3.5" />
-                <span>क्युब चाचणी व ऑटो रिमाइंडर्स (Cube Testing & Schedule)</span>
+                <span>{language === 'mr' ? 'क्युब चाचणी व ऑटो रिमाइंडर्स' : 'Cube Testing & Schedule'}</span>
               </button>
               <button
                 type="button"
@@ -258,7 +262,7 @@ export default function QcDashboardPage() {
                 }`}
               >
                 <FlaskConical className="w-3.5 h-3.5" />
-                <span>स्लम व ऑन-साईट टेस्ट्स (Daily Slump Tests)</span>
+                <span>{language === 'mr' ? 'स्लम व ऑन-साईट टेस्ट्स' : 'Daily Slump Tests'}</span>
               </button>
             </div>
           </div>
@@ -494,7 +498,7 @@ export default function QcDashboardPage() {
         <form onSubmit={handleCreateTest} className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
                 Batch ID *
               </label>
               <input
@@ -506,7 +510,7 @@ export default function QcDashboardPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
                 Concrete Mix Grade
               </label>
               <input
@@ -519,7 +523,7 @@ export default function QcDashboardPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+            <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
               Pouring Project Site
             </label>
             <input
@@ -532,7 +536,7 @@ export default function QcDashboardPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
                 Measured Slump (mm)
               </label>
               <input
@@ -544,7 +548,7 @@ export default function QcDashboardPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
                 QC Decision
               </label>
               <select
@@ -563,13 +567,13 @@ export default function QcDashboardPage() {
             <button
               type="button"
               onClick={() => setShowTestModal(false)}
-              className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100 border border-slate-200"
+              className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100 border border-slate-200 cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950"
+              className="px-5 py-2 rounded-xl text-xs font-bold bg-[#1D5FA7] hover:bg-[#123B6D] text-white cursor-pointer"
             >
               Save QC Record
             </button>
@@ -584,8 +588,8 @@ export default function QcDashboardPage() {
         subtitle="Standard technical parameters and tolerances for plant mix formulations."
         icon={ShieldCheck}
       >
-        <div className="space-y-3 text-xs text-slate-300">
-          <p className="text-slate-400">
+        <div className="space-y-3 text-xs text-slate-700">
+          <p className="text-slate-600">
             Water-cement ratio (w/c) is maintained between 0.38 and 0.45. Minimum cementitious content for RCC works meets 360 kg/m³ with flyash substitution capped at 25%.
           </p>
           <div className="p-3 rounded-xl bg-cyan-50/80 border border-cyan-200/90 font-mono text-cyan-800">

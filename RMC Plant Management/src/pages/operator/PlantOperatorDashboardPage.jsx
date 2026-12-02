@@ -37,6 +37,24 @@ const BATCHING_STORAGE_KEY = 'rmc_batching_sheets_v2';
 const CHALLAN_STORAGE_KEY = 'rmc_delivery_challans_v2';
 const PLANT_STATUS_KEY = 'rmc_plant_status';
 
+function parsePlantStatus(raw) {
+  if (!raw) return 'Running';
+  if (typeof raw === 'object' && raw.status) return String(raw.status);
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && parsed.status) return String(parsed.status);
+      } catch {}
+    }
+    if (['Running', 'Stopped', 'Maintenance'].includes(trimmed)) {
+      return trimmed;
+    }
+  }
+  return 'Running';
+}
+
 export default function PlantOperatorDashboardPage() {
   const { user } = useAuth();
   const { attendance } = useWorkforce();
@@ -85,7 +103,7 @@ export default function PlantOperatorDashboardPage() {
   // Plant Status: Running / Stopped / Maintenance
   const [plantStatus, setPlantStatusState] = useState(() => {
     try {
-      return localStorage.getItem(PLANT_STATUS_KEY) || 'Running';
+      return parsePlantStatus(localStorage.getItem(PLANT_STATUS_KEY));
     } catch {
       return 'Running';
     }
@@ -94,7 +112,6 @@ export default function PlantOperatorDashboardPage() {
   const setPlantStatus = (status) => {
     setPlantStatusState(status);
     try {
-      localStorage.setItem(PLANT_STATUS_KEY, status);
       pushCloudStore('cloud_plant_status', PLANT_STATUS_KEY, { status, updatedAt: new Date().toISOString() });
     } catch {}
     setToastMessage(`Plant operational status changed to ${status}`);
@@ -127,7 +144,7 @@ export default function PlantOperatorDashboardPage() {
       if (Array.isArray(latest)) setBatchSheets(latest);
     });
     const unsubStatus = subscribeCloudStore('cloud_plant_status', PLANT_STATUS_KEY, (latest) => {
-      if (latest && latest.status) setPlantStatusState(latest.status);
+      if (latest) setPlantStatusState(parsePlantStatus(latest));
     });
 
     const handleStorage = (e) => {
@@ -138,7 +155,7 @@ export default function PlantOperatorDashboardPage() {
         try { setBatchSheets(JSON.parse(e.newValue)); } catch {}
       }
       if (e.key === PLANT_STATUS_KEY && e.newValue) {
-        setPlantStatusState(e.newValue);
+        setPlantStatusState(parsePlantStatus(e.newValue));
       }
     };
     window.addEventListener('storage', handleStorage);
@@ -379,7 +396,7 @@ export default function PlantOperatorDashboardPage() {
           </section>
 
           {/* 6 Mandatory Operational KPI Cards */}
-          <section className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          <section className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5">
             {/* 1. Today's Production */}
             <div className="bg-white p-3 rounded-xl border border-slate-200/90 shadow-2xs">
               <div className="flex items-center justify-between text-slate-500 mb-1">
@@ -533,7 +550,7 @@ export default function PlantOperatorDashboardPage() {
               </div>
             </div>
 
-            {/* Challans Table / Mobile Cards */}
+            {/* Challans Table (Desktop) & Cards (Mobile) */}
             {filteredChallans.length === 0 ? (
               <div className="text-center py-8 text-slate-400">
                 <Truck className="w-10 h-10 mx-auto opacity-30 mb-2" />
@@ -541,95 +558,155 @@ export default function PlantOperatorDashboardPage() {
                 <p className="text-[11px] text-slate-400 mt-0.5">Click "New Challan" to generate and dispatch concrete.</p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200/80">
-                    <tr>
-                      <th className="py-2.5 px-3">Challan No</th>
-                      <th className="py-2.5 px-3">Customer & Site</th>
-                      <th className="py-2.5 px-3">Mixer & Driver</th>
-                      <th className="py-2.5 px-3">Grade & Qty</th>
-                      <th className="py-2.5 px-3">Status</th>
-                      <th className="py-2.5 px-3 text-right">Operator Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {filteredChallans.map((c) => (
-                      <tr key={c.id || c.challanNo} className="hover:bg-slate-50/60 transition-colors">
-                        <td className="py-2.5 px-3 font-mono font-bold text-blue-700">
-                          {c.challanNo}
-                          <span className="block text-[10px] font-normal text-slate-400 font-sans">
-                            {c.date || todayStr} {c.departureTime ? `• ${c.departureTime}` : ''}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <span className="font-semibold text-slate-900 block truncate max-w-[180px]">
-                            {c.customerName || 'Standard Client'}
-                          </span>
-                          <span className="text-[11px] text-slate-500 block truncate max-w-[180px]">
-                            {c.site || 'Site Location'}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <span className="font-mono font-bold text-slate-800 block">
-                            {c.vehicleNo || 'Mixer'}
-                          </span>
-                          <span className="text-[11px] text-slate-500 block">
-                            {c.driverName || 'Assigned Driver'}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 font-mono">
-                          <span className="font-bold text-slate-900 block">
-                            {c.quantity || 6.0} m³
-                          </span>
-                          <span className="text-[10px] text-slate-500 font-sans block">
-                            {c.grade || 'M25'}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <span className={`px-2 py-0.5 rounded text-[11px] font-bold inline-block ${
-                            c.status === 'Delivered'
-                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-300'
-                              : 'bg-blue-50 text-blue-800 border border-blue-300'
-                          }`}>
-                            {c.status || 'In Transit'}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            {c.status !== 'Delivered' ? (
-                              <button
-                                type="button"
-                                onClick={() => handleUpdateChallanStatus(c.id || c.challanNo, 'Delivered')}
-                                className="px-2 py-1 rounded-md text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors cursor-pointer"
-                                title="Mark as Delivered at Site"
-                              >
-                                Mark Delivered
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => handleUpdateChallanStatus(c.id || c.challanNo, 'In Transit')}
-                                className="px-2 py-1 rounded-md text-[11px] font-medium bg-slate-50 text-slate-600 border border-slate-200 hover:bg-slate-100 transition-colors cursor-pointer"
-                                title="Set back to In Transit"
-                              >
-                                Set Transit
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setActiveTab('delivery-challans')}
-                              className="px-2 py-1 rounded-md text-[11px] font-medium text-blue-600 hover:underline cursor-pointer"
-                            >
-                              Details
-                            </button>
-                          </div>
-                        </td>
+              <>
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200/80">
+                      <tr>
+                        <th className="py-2.5 px-3">Challan No</th>
+                        <th className="py-2.5 px-3">Customer & Site</th>
+                        <th className="py-2.5 px-3">Mixer & Driver</th>
+                        <th className="py-2.5 px-3">Grade & Qty</th>
+                        <th className="py-2.5 px-3">Status</th>
+                        <th className="py-2.5 px-3 text-right">Operator Action</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredChallans.map((c) => (
+                        <tr key={c.id || c.challanNo} className="hover:bg-slate-50/60 transition-colors">
+                          <td className="py-2.5 px-3 font-mono font-bold text-blue-700">
+                            {c.challanNo}
+                            <span className="block text-[10px] font-normal text-slate-400 font-sans">
+                              {c.date || todayStr} {c.departureTime ? `• ${c.departureTime}` : ''}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span className="font-semibold text-slate-900 block truncate max-w-[180px]">
+                              {c.customerName || 'Standard Client'}
+                            </span>
+                            <span className="text-[11px] text-slate-500 block truncate max-w-[180px]">
+                              {c.site || 'Site Location'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span className="font-mono font-bold text-slate-800 block">
+                              {c.vehicleNo || 'Mixer'}
+                            </span>
+                            <span className="text-[11px] text-slate-500 block">
+                              {c.driverName || 'Assigned Driver'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono">
+                            <span className="font-bold text-slate-900 block">
+                              {c.quantity || 6.0} m³
+                            </span>
+                            <span className="text-[10px] text-slate-500 font-sans block">
+                              {c.grade || 'M25'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span className={`px-2 py-0.5 rounded text-[11px] font-bold inline-block ${
+                              c.status === 'Delivered'
+                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-300'
+                                : 'bg-blue-50 text-blue-800 border border-blue-300'
+                            }`}>
+                              {c.status || 'In Transit'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              {c.status !== 'Delivered' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateChallanStatus(c.id || c.challanNo, 'Delivered')}
+                                  className="px-2 py-1 rounded-md text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors cursor-pointer"
+                                  title="Mark as Delivered at Site"
+                                >
+                                  Mark Delivered
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateChallanStatus(c.id || c.challanNo, 'In Transit')}
+                                  className="px-2 py-1 rounded-md text-[11px] font-medium bg-slate-50 text-slate-600 border border-slate-200 hover:bg-slate-100 transition-colors cursor-pointer"
+                                  title="Set back to In Transit"
+                                >
+                                  Set Transit
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab('delivery-challans')}
+                                className="px-2 py-1 rounded-md text-[11px] font-medium text-blue-600 hover:underline cursor-pointer"
+                              >
+                                Details
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile Challan Card Stack */}
+                <div className="md:hidden space-y-2.5">
+                  {filteredChallans.map((c) => (
+                    <div key={c.id || c.challanNo} className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-mono font-bold text-blue-700 block">{c.challanNo}</span>
+                          <span className="font-bold text-slate-900 block truncate">{c.customerName || 'Standard Client'}</span>
+                          <span className="text-[11px] text-slate-500 block truncate">{c.site || 'Site Location'}</span>
+                        </div>
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                          c.status === 'Delivered'
+                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-300'
+                            : 'bg-blue-50 text-blue-800 border border-blue-300'
+                        }`}>
+                          {c.status || 'In Transit'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200/70 text-[11px]">
+                        <div>
+                          <span className="text-slate-400 block text-[10px]">Mixer / Driver</span>
+                          <span className="font-mono font-semibold text-slate-800">{c.vehicleNo || 'Mixer'} • {c.driverName || 'Driver'}</span>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-slate-400 block text-[10px]">Mix & Quantity</span>
+                          <span className="font-mono font-bold text-slate-900">{c.quantity || 6.0} m³ ({c.grade || 'M25'})</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        {c.status !== 'Delivered' ? (
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateChallanStatus(c.id || c.challanNo, 'Delivered')}
+                            className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-600 text-white cursor-pointer"
+                          >
+                            Mark Delivered
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateChallanStatus(c.id || c.challanNo, 'In Transit')}
+                            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white text-slate-700 border border-slate-300 cursor-pointer"
+                          >
+                            Set Transit
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('delivery-challans')}
+                          className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 cursor-pointer"
+                        >
+                          Details
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
             )}
           </section>
 
