@@ -406,7 +406,11 @@ export function resolveLoginIdentity(identifier, employees = [], users = []) {
     const accSecEmail = (acc.secondaryEmail || '').toLowerCase();
     const accUsername = accEmail.split('@')[0];
     const accPhone = normalizePhone(acc.phone);
+    const isAdminAlias =
+      acc.id === SYSTEM_ADMIN.id &&
+      ['admin', 'admin@sm.com', 'admin@smconcretech.com'].includes(strippedLower);
     return (
+      isAdminAlias ||
       accId === cleanId.toUpperCase() ||
       accId === strippedId.toUpperCase() ||
       accEmail === lowerId ||

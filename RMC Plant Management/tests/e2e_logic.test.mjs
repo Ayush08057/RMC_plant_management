@@ -4,6 +4,8 @@ import { numberToIndianWords } from '../src/utils/numberToWords.js';
 import { normalizeBill } from '../src/utils/billingPayments.js';
 import { generateSalesTallyXml, generateReceiptsTallyXml, generatePurchasesTallyXml } from '../src/utils/tallyXmlGenerator.js';
 import { cleanRawRoutePipeline, calculateAccurateRouteDistanceKm } from '../src/utils/routeCleanUtils.js';
+import { ROLES, ROLE_ROUTES, isAdminPerson } from '../src/data/mockUsers.js';
+import { resolveLoginIdentity } from '../src/services/employeeAuthService.js';
 
 let passed = 0;
 let failed = 0;
@@ -132,6 +134,39 @@ test('cleanRawRoutePipeline strips false mid-route bounce-back spike instead of 
   const km = calculateAccurateRouteDistanceKm(cleaned);
   assert.equal(cleaned.length, 4, `Expected spurious bounce stripped to 4 stops, got ${cleaned.length}`);
   assert.ok(km >= 20 && km <= 26, `Expected real ~23 km route, got ${km} km`);
+});
+
+// 6. Admin vs Role Portal Routing Tests
+test('Admin aliases & official accounts strictly resolve to /admin while preserving role portals', () => {
+  for (const id of ['sm@gmail.com', 'smconcretech@gmail.com', 'ADM-001', 'admin', 'admin@sm.com']) {
+    const res = resolveLoginIdentity(id, [], []);
+    assert.equal(res.found, true, `Expected ${id} to resolve`);
+    assert.equal(res.role, ROLES.ADMIN, `Expected ${id} to resolve to Admin`);
+    assert.equal(res.redirectPath, '/admin', `Expected ${id} to route to /admin`);
+  }
+  const pm = resolveLoginIdentity('manager@sm.com', [], []);
+  assert.equal(pm.role, ROLES.PLANT_MANAGER);
+  assert.equal(pm.redirectPath, '/plant-manager');
+
+  const pmSec = resolveLoginIdentity('manager@smconcretech.com', [], []);
+  assert.equal(pmSec.role, ROLES.PLANT_MANAGER);
+  assert.equal(pmSec.redirectPath, '/plant-manager');
+
+  const op = resolveLoginIdentity('operator@sm.com', [], []);
+  assert.equal(op.role, ROLES.OPERATOR);
+  assert.equal(op.redirectPath, '/operator');
+
+  const opSec = resolveLoginIdentity('operator@smconcretech.com', [], []);
+  assert.equal(opSec.role, ROLES.OPERATOR);
+  assert.equal(opSec.redirectPath, '/operator');
+
+  const acc = resolveLoginIdentity('accountant@smconcretech.com', [], []);
+  assert.equal(acc.role, ROLES.ACCOUNTANT);
+  assert.equal(acc.redirectPath, '/accountant');
+
+  assert.equal(ROLE_ROUTES[ROLES.ADMIN], '/admin');
+  assert.equal(isAdminPerson({ role: ROLES.ADMIN }), true);
+  assert.equal(isAdminPerson({ role: ROLES.PLANT_MANAGER }), false);
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

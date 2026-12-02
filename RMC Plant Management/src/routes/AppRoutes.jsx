@@ -1,7 +1,7 @@
 import React from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { ROLES, ROLE_ROUTES } from '../data/mockUsers';
+import { ROLES, ROLE_ROUTES, isAdminPerson } from '../data/mockUsers';
 
 // Auth Pages
 import LoginPage from '../pages/auth/LoginPage';
@@ -28,7 +28,22 @@ import PlantOperatorDashboardPage from '../pages/operator/PlantOperatorDashboard
  * Root Redirector: determines where to land when hitting "/"
  */
 function RootRedirect() {
-  const { user, isAuthenticated, loading } = useAuth();
+  const { user, isAuthenticated, loading, returnToAdmin } = useAuth();
+
+  const isMasterAdminSession = Boolean(
+    user && (
+      user.isMasterAdmin ||
+      user.originalAdminUser?.role === ROLES.ADMIN ||
+      isAdminPerson(user) ||
+      isAdminPerson(user.originalAdminUser)
+    )
+  );
+
+  React.useEffect(() => {
+    if (isAuthenticated && isMasterAdminSession && user?.role !== ROLES.ADMIN) {
+      returnToAdmin();
+    }
+  }, [isAuthenticated, isMasterAdminSession, user?.role, returnToAdmin]);
 
   if (loading) {
     return (
@@ -46,7 +61,7 @@ function RootRedirect() {
     return <Navigate to="/first-time-setup" replace />;
   }
 
-  const destination = ROLE_ROUTES[user.role] || '/login';
+  const destination = isMasterAdminSession ? '/admin' : (ROLE_ROUTES[user.role] || '/login');
   return <Navigate to={destination} replace />;
 }
 

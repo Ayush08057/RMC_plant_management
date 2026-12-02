@@ -13,20 +13,33 @@ import {
   ShieldAlert
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { ROLE_ROUTES } from '../../data/mockUsers';
+import { ROLE_ROUTES, ROLES, isAdminPerson } from '../../data/mockUsers';
 import defaultLogo from '../../assets/logo.png';
 
 export default function LoginForm() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, isAuthenticated, login, authError, clearAuthError } = useAuth();
+  const { user, isAuthenticated, login, authError, clearAuthError, returnToAdmin } = useAuth();
 
   useEffect(() => {
     if (isAuthenticated && user?.role) {
+      const isMaster = Boolean(
+        user.isMasterAdmin ||
+        user.originalAdminUser?.role === ROLES.ADMIN ||
+        isAdminPerson(user) ||
+        isAdminPerson(user.originalAdminUser)
+      );
+      if (isMaster) {
+        if (user.role !== ROLES.ADMIN) {
+          returnToAdmin();
+        }
+        navigate('/admin', { replace: true });
+        return;
+      }
       const dest = ROLE_ROUTES[user.role] || '/admin';
       navigate(dest, { replace: true });
     }
-  }, [isAuthenticated, user, navigate]);
+  }, [isAuthenticated, user, navigate, returnToAdmin]);
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');

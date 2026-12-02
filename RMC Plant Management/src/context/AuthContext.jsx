@@ -22,7 +22,7 @@ import {
   updateDocument,
   syncRoleAccountsToFirestore
 } from '../services/firestoreService.js';
-import { INITIAL_MOCK_USERS, ROLES, ROLE_ROUTES, SYSTEM_ADMIN, SYSTEM_ROLE_PROFILES, OFFICIAL_ROLE_ACCOUNTS, isDummyEmployee } from '../data/mockUsers.js';
+import { INITIAL_MOCK_USERS, ROLES, ROLE_ROUTES, SYSTEM_ADMIN, SYSTEM_ROLE_PROFILES, OFFICIAL_ROLE_ACCOUNTS, isDummyEmployee, isAdminPerson } from '../data/mockUsers.js';
 import { 
   EMPLOYEE_STATUS, 
   validateEmployeeForRegistration, 
@@ -152,14 +152,20 @@ export const AuthProvider = ({ children }) => {
           if (!profile && firebaseUser.email) {
             const targetEmail = firebaseUser.email.toLowerCase();
             const matchedOfficial = OFFICIAL_ROLE_ACCOUNTS.find(
-              (acc) => (acc.email || '').toLowerCase() === targetEmail
+              (acc) =>
+                (acc.email || '').toLowerCase() === targetEmail ||
+                (acc.secondaryEmail || '').toLowerCase() === targetEmail
             );
             let fallbackMatch = matchedOfficial;
             if (!fallbackMatch) {
               try {
                 const cachedUsers = JSON.parse(localStorage.getItem(STORAGE_USERS_KEY) || '[]');
                 if (Array.isArray(cachedUsers)) {
-                  fallbackMatch = cachedUsers.find((u) => (u?.email || '').toLowerCase() === targetEmail);
+                  fallbackMatch = cachedUsers.find(
+                    (u) =>
+                      (u?.email || '').toLowerCase() === targetEmail ||
+                      (u?.secondaryEmail || '').toLowerCase() === targetEmail
+                  );
                 }
               } catch { /* ignore */ }
             }
@@ -199,16 +205,39 @@ export const AuthProvider = ({ children }) => {
               return;
             }
 
-            const isMaster = profile.role === ROLES.ADMIN || profile.email === SYSTEM_ADMIN.email;
+            const targetEmail = (firebaseUser.email || profile.email || '').toLowerCase();
+            const isMaster = Boolean(
+              targetEmail === (SYSTEM_ADMIN.email || '').toLowerCase() ||
+              targetEmail === (SYSTEM_ADMIN.secondaryEmail || '').toLowerCase() ||
+              profile.role === ROLES.ADMIN ||
+              profile.employeeId === SYSTEM_ADMIN.employeeId ||
+              profile.id === SYSTEM_ADMIN.id ||
+              profile.isMasterAdmin ||
+              profile.originalAdminUser?.role === ROLES.ADMIN ||
+              isAdminPerson(profile)
+            );
+            const normalizedProfile = isMaster
+              ? {
+                  ...SYSTEM_ADMIN,
+                  ...profile,
+                  ...(profile.originalAdminUser || {}),
+                  role: ROLES.ADMIN,
+                  portalRoute: '/admin',
+                }
+              : profile;
             const restoredUser = {
-              ...profile,
+              ...normalizedProfile,
               uid: firebaseUser.uid,
-              companyId: normalizeCompanyId(profile.companyId || localStorage.getItem('rmc_active_company_v1')),
+              companyId: normalizeCompanyId(normalizedProfile.companyId || localStorage.getItem('rmc_active_company_v1')),
               isMasterAdmin: isMaster,
-              originalAdminUser: isMaster ? profile : null,
+              originalAdminUser: isMaster ? { ...normalizedProfile, uid: firebaseUser.uid, role: ROLES.ADMIN } : null,
               lastRestoredAt: new Date().toISOString(),
             };
             delete restoredUser.password;
+
+            if (isMaster && profile.role !== ROLES.ADMIN) {
+              saveDocumentWithId(COLLECTIONS.USERS, firebaseUser.uid, restoredUser).catch(() => {});
+            }
 
             setUser(restoredUser);
             localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(restoredUser));
