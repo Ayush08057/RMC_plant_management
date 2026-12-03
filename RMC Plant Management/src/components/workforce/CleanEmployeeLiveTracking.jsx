@@ -36,7 +36,6 @@ export const ALLOWED_LIVE_TRACKING_CANONICAL_IDS = new Set([
   'PM-001',
   'QC-001',
   'SS-001',
-  'OP-001',
 ]);
 
 const ALLOWED_LIVE_TRACKING_ROLES = new Set([
@@ -53,17 +52,43 @@ const ALLOWED_LIVE_TRACKING_ROLES = new Set([
 
 function isAllowedLiveTrackingStaff(person) {
   if (!person || isDummyEmployee(person) || isAdminPerson(person)) return false;
-  const statusLower = String(person.status || '').trim().toLowerCase();
-  if (statusLower === 'rejected' || statusLower === 'resigned' || statusLower === 'inactive') return false;
   const cid = resolveCanonicalEmployeeId(person.employeeId || person.id || '');
   if (ALLOWED_LIVE_TRACKING_CANONICAL_IDS.has(cid)) return true;
   const role = String(person.role || person.designation || '').trim();
   return ALLOWED_LIVE_TRACKING_ROLES.has(role);
 }
 
+/**
+ * Safely extracts cached workforce records from localStorage to ensure zero missing staff
+ */
+function getCachedStaffFallback() {
+  if (typeof window === 'undefined') return [];
+  const list = [];
+  try {
+    const rawUsers = localStorage.getItem('rmc_users_db_v2');
+    if (rawUsers) {
+      const parsed = JSON.parse(rawUsers);
+      if (Array.isArray(parsed)) list.push(...parsed);
+    }
+  } catch {}
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('rmc_workforce_state_')) {
+        const raw = localStorage.getItem(k);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed?.employees)) list.push(...parsed.employees);
+        }
+      }
+    }
+  } catch {}
+  return list.filter((p) => isAllowedLiveTrackingStaff(p));
+}
+
 export default function CleanEmployeeLiveTracking() {
-  const { user } = useAuth();
-  const { attendance, employees, activeCompanyId } = useWorkforce();
+  const { user, allUsers } = useAuth();
+  const { attendance, employees, trips, activeCompanyId } = useWorkforce();
 
   // 1. Date Filter (Defaults to today YYYY-MM-DD in IST)
   const [selectedDate, setSelectedDate] = useState(() => getLocalIstDateStr());
@@ -108,13 +133,37 @@ export default function CleanEmployeeLiveTracking() {
       }
     };
 
-    // Strictly populate from authoritative workforce directory + active user + official operational role staff
-    // (excludes orphaned /users docs, stale historical attendance names, old trips, and legacy localStorage caches)
-    // 1. Employees from Workforce Directory
+    // 1. Employees from Workforce Context
     (employees || []).forEach(addPerson);
-    // 2. Current User if operational
+    // 2. All Users from Auth Context
+    (allUsers || []).forEach(addPerson);
+    // 3. Current User if operational
     if (user) addPerson(user);
-    // 3. Official Role Accounts fallback
+    // 4. Any personnel from attendance records
+    (attendance || []).forEach((att) => {
+      if (att && (att.employeeId || att.id)) {
+        addPerson({
+          employeeId: att.employeeId || att.id,
+          name: att.employeeName || att.name,
+          role: att.role,
+          department: att.department
+        });
+      }
+    });
+    // 5. Any drivers from active/completed trips
+    (trips || []).forEach((tr) => {
+      if (tr && tr.driverId) {
+        addPerson({
+          employeeId: tr.driverId,
+          name: tr.driverName || 'Driver',
+          role: 'Driver',
+          department: 'Fleet Operations'
+        });
+      }
+    });
+    // 6. LocalStorage fallback caches
+    getCachedStaffFallback().forEach(addPerson);
+    // 7. Official Role Accounts fallback
     (OFFICIAL_ROLE_ACCOUNTS || []).forEach(addPerson);
 
     // Compute real-time duty status for selectedDate
@@ -194,7 +243,7 @@ export default function CleanEmployeeLiveTracking() {
     });
 
     return staffArray.filter((e) => isAllowedLiveTrackingStaff(e));
-  }, [employees, user, attendance, selectedDate, activeCompanyId]);
+  }, [employees, allUsers, user, attendance, trips, selectedDate, activeCompanyId]);
 
   // 4. Filtered dropdown list based on search
   const filteredStaffList = useMemo(() => {

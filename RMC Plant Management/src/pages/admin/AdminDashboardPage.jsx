@@ -43,13 +43,14 @@ import {
   Calendar,
   History,
   Search,
-  X
+  X,
+  Coffee
 } from 'lucide-react';
 import { MOCK_ADMIN_DATA } from '../../data/mockDashboardData';
 import { ROLES, OFFICIAL_ROLE_ACCOUNTS } from '../../data/mockUsers';
-import { useWorkforce, isDummyEmployee } from '../../context/WorkforceContext';
+import { useWorkforce, isDummyEmployee, resolveAttendancePunchInMs } from '../../context/WorkforceContext';
 import { useLanguage } from '../../context/LanguageContext';
-import { formatToIndian12Hr } from '../../utils/shiftUtils';
+import { formatToIndian12Hr, getLocalIstDateStr, convertTo24Hr, parseTimeToMinutes } from '../../utils/shiftUtils';
 
 // Phase 1 Workforce Views
 import EmployeeManagementView from '../../components/workforce/EmployeeManagementView';
@@ -128,6 +129,7 @@ export default function AdminDashboardPage() {
     updatePlant,
     deletePlant,
     approveRequest,
+    verifyAndManualPunchOut,
   } = useWorkforce();
 
   const handleMobileAttendanceClick = () => {
@@ -154,14 +156,70 @@ export default function AdminDashboardPage() {
   const [attendanceSearchQuery, setAttendanceSearchQuery] = useState('');
   const [previewAttendancePhoto, setPreviewAttendancePhoto] = useState(null);
 
-  // Today's local date string YYYY-MM-DD
-  const todayLocalDateStr = useMemo(() => {
-    const d = new Date();
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }, []);
+  // Today's local IST date string YYYY-MM-DD
+  const todayLocalDateStr = getLocalIstDateStr();
+
+  // Admin Verification & Manual Punch-Out Modal State
+  const [verifyModalTarget, setVerifyModalTarget] = useState(null);
+  const [verifyForm, setVerifyForm] = useState({
+    punchOutTime: '18:00',
+    breakDeductionMins: 0,
+    status: 'Auto',
+    verificationNotes: '',
+  });
+  const [verifySubmitting, setVerifySubmitting] = useState(false);
+
+  const handleOpenVerifyModal = (rec) => {
+    if (!rec || !rec.punchIn) return;
+    setVerifyModalTarget(rec);
+    setVerifyForm({
+      punchOutTime: rec.punchOut ? convertTo24Hr(rec.punchOut) : '18:00',
+      breakDeductionMins: Number(rec.totalBreakMinutes || 0),
+      status: 'Auto',
+      verificationNotes: rec.adminVerificationNotes || 'Verified by Admin',
+    });
+  };
+
+  const handleSubmitVerifyModal = async (e) => {
+    e.preventDefault();
+    if (!verifyModalTarget || !verifyForm.verificationNotes.trim()) {
+      setToastMessage('Please enter verification notes.');
+      return;
+    }
+    setVerifySubmitting(true);
+    try {
+      const updated = await verifyAndManualPunchOut(verifyModalTarget.id, {
+        punchOutTime: verifyForm.punchOutTime,
+        date: verifyModalTarget.date,
+        breakDeductionMins: Number(verifyForm.breakDeductionMins || 0),
+        status: verifyForm.status === 'Auto' ? undefined : verifyForm.status,
+        verificationNotes: verifyForm.verificationNotes.trim(),
+      });
+      setVerifyModalTarget(null);
+      setToastMessage(`Verified & closed shift for ${updated.employeeName} (${updated.date}) • Net: ${updated.workingHours}h`);
+    } catch (err) {
+      setToastMessage(err.message || 'Verification failed');
+    } finally {
+      setVerifySubmitting(false);
+    }
+  };
+
+  // Records flagged as Incomplete / 9h+ Missed Punch-Out needing Admin verification
+  const pendingVerificationRecords = useMemo(() => {
+    return (attendance || []).filter((a) => {
+      if (!a || !a.punchIn || a.punchOut || a.verifiedByAdmin) return false;
+      const isSysAdmin =
+        (a.role || '').toLowerCase() === 'admin' ||
+        a.employeeId === 'ADM-001' ||
+        a.employeeId === 'USR-ADMIN-001';
+      if (isSysAdmin) return false;
+      const recDate = a.date || (a.createdAt ? getLocalIstDateStr(a.createdAt) : '');
+      const isPast = Boolean(recDate && recDate < todayLocalDateStr);
+      const punchInMs = resolveAttendancePunchInMs(a);
+      const elapsedHrs = punchInMs > 0 ? (Date.now() - punchInMs) / 3600000 : 0;
+      return Boolean(a.isIncomplete || a.incompleteFlag || a.needsAdminVerification || a.status === 'Incomplete' || isPast || elapsedHrs >= 9.0);
+    });
+  }, [attendance, todayLocalDateStr]);
 
   // Partition attendance records: Today's live records vs Previous days' records (strictly deduplicated per employee)
   const { todayAttendanceRecords, previousAttendanceByDate, previousDatesList } = useMemo(() => {
@@ -179,7 +237,7 @@ export default function AdminDashboardPage() {
       let recDate = a.date;
       if (!recDate && a.createdAt) {
         try {
-          recDate = new Date(a.createdAt).toISOString().split('T')[0];
+          recDate = getLocalIstDateStr(a.createdAt);
         } catch {}
       }
       if (!recDate && a.id && a.id.startsWith('ATT-')) {
@@ -199,8 +257,7 @@ export default function AdminDashboardPage() {
       else if (empKey.includes('DRV-001') || empKey.includes('DV-001') || empKey.includes('DRIVER') || aRoleLower.includes('driver') || aNameLower.includes('driver')) empKey = 'DRV-001';
       if (!empKey) return;
 
-      const todayUtcStr = new Date().toISOString().split('T')[0];
-      const isToday = (recDate === todayLocalDateStr || recDate === todayUtcStr || (a.createdAt && a.createdAt.startsWith(todayLocalDateStr)) || (a.id && a.id.includes(todayLocalDateStr.replace(/-/g, ''))));
+      const isToday = (recDate === todayLocalDateStr || (a.createdAt && getLocalIstDateStr(a.createdAt) === todayLocalDateStr) || (a.id && a.id.includes(todayLocalDateStr.replace(/-/g, ''))));
 
       if (isToday) {
         if (!todayMap.has(empKey)) {
@@ -218,7 +275,9 @@ export default function AdminDashboardPage() {
             gpsLocation: a.gpsLocation || existing.gpsLocation,
             geofenceStatus: a.geofenceStatus || existing.geofenceStatus,
             selfieUrl: existing.selfieUrl || a.selfieUrl,
-            status: (existing.status === 'Present' || a.status === 'Present' || Boolean(existing.punchIn || a.punchIn)) ? 'Present' : (a.status || existing.status),
+            status: (existing.status === 'Incomplete' || a.status === 'Incomplete')
+              ? 'Incomplete'
+              : ((existing.status === 'Present' || a.status === 'Present' || Boolean(existing.punchIn || a.punchIn)) ? 'Present' : (a.status || existing.status)),
           });
         }
       } else {
@@ -234,7 +293,9 @@ export default function AdminDashboardPage() {
             punchIn: existing.punchIn || a.punchIn,
             punchOut: existing.punchOut || a.punchOut,
             workingHours: (existing.workingHours !== null && existing.workingHours !== undefined) ? existing.workingHours : a.workingHours,
-            status: (existing.status === 'Present' || a.status === 'Present') ? 'Present' : (a.status || existing.status),
+            status: (existing.status === 'Incomplete' || a.status === 'Incomplete')
+              ? 'Incomplete'
+              : ((existing.status === 'Present' || a.status === 'Present') ? 'Present' : (a.status || existing.status)),
           });
         }
       }
@@ -1011,6 +1072,55 @@ export default function AdminDashboardPage() {
                   icon={KeyRound}
                   onClick={() => setActiveKpiModal('payroll')}
                 />
+              </div>
+            </section>
+          )}
+
+          {/* Missed Punch-Out / 9h+ Admin Verification Alert Banner */}
+          {pendingVerificationRecords.length > 0 && (
+            <section className="p-3.5 rounded-2xl bg-gradient-to-r from-amber-50 via-rose-50/70 to-amber-50 border border-amber-300 shadow-xs space-y-2.5 shrink-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-rose-100 border border-rose-300 text-rose-700 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-black text-slate-900">
+                      {pendingVerificationRecords.length} Missed Punch-Out / 9h+ Incomplete {pendingVerificationRecords.length === 1 ? 'Shift' : 'Shifts'} Requiring Admin Verification
+                    </h4>
+                    <p className="text-[11px] text-slate-600">
+                      Verify employee shift end time and manually close open sessions.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('attendance')}
+                  className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-bold text-[11px] cursor-pointer"
+                >
+                  Open Attendance Register
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {pendingVerificationRecords.map((rec) => (
+                  <div
+                    key={rec.id}
+                    className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-white border border-amber-200 shadow-2xs text-xs"
+                  >
+                    <span className="font-bold text-slate-900">{rec.employeeName || rec.employeeId}</span>
+                    <span className="font-mono text-[11px] text-slate-600">
+                      {rec.date} • In: {formatToIndian12Hr(rec.punchIn)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenVerifyModal(rec)}
+                      className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
+                    >
+                      <ShieldCheck className="w-3 h-3" />
+                      <span>Verify & Close</span>
+                    </button>
+                  </div>
+                ))}
               </div>
             </section>
           )}
@@ -1950,9 +2060,12 @@ export default function AdminDashboardPage() {
                                 <div className="text-[10px] text-slate-500 truncate flex items-center gap-1.5 mt-0.5 flex-wrap">
                                   <span className="flex items-center gap-1">
                                     <Clock className="w-3 h-3 text-slate-400" />
-                                    <span>In: {formatToIndian12Hr(rec.punchIn || rec.checkIn || rec.inTime) || '08:00 AM'}</span>
+                                    <span>In: {formatToIndian12Hr(rec.punchIn || rec.checkIn || rec.inTime) || '--:--'}</span>
                                   </span>
                                   <span>• Out: {formatToIndian12Hr(rec.punchOut || rec.checkOut || rec.outTime) || 'On Duty'}</span>
+                                  {Number(rec.totalBreakMinutes || 0) > 0 && (
+                                    <span className="text-amber-700 font-semibold">• Break: {rec.totalBreakMinutes}m</span>
+                                  )}
                                   {rec.plant && <span>• {rec.plant}</span>}
                                 </div>
                                 {hasGps && (
@@ -1978,12 +2091,33 @@ export default function AdminDashboardPage() {
                               </div>
                             </div>
                             <div className="flex items-center gap-2 shrink-0">
+                              {rec.isOnBreak && (
+                                <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                                  <Coffee className="w-3 h-3" />
+                                  <span>On Break</span>
+                                </span>
+                              )}
                               {rec.lateStatus && (
                                 <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-50 text-amber-700 border border-amber-200">
                                   Late Arrival
                                 </span>
                               )}
-                              <StatusBadge status={rec.status || 'Present'} size="xs" />
+                              {(rec.isIncomplete || rec.incompleteFlag || rec.status === 'Incomplete') && !rec.punchOut ? (
+                                <>
+                                  <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                                    Incomplete
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenVerifyModal(rec)}
+                                    className="px-2 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] cursor-pointer"
+                                  >
+                                    Verify & Out
+                                  </button>
+                                </>
+                              ) : (
+                                <StatusBadge status={rec.status || 'Present'} size="xs" />
+                              )}
                             </div>
                           </div>
                         );
@@ -2171,8 +2305,8 @@ export default function AdminDashboardPage() {
                                     <div className="font-bold text-slate-900 truncate">{rec.employeeName || rec.name}</div>
                                     <div className="text-[10px] text-slate-500 truncate flex items-center gap-1.5 mt-0.5">
                                       <Clock className="w-3 h-3 text-slate-400" />
-                                      <span>In: {formatToIndian12Hr(rec.punchIn || rec.checkIn || rec.inTime) || '08:00 AM'}</span>
-                                      <span>• Out: {formatToIndian12Hr(rec.punchOut || rec.checkOut || rec.outTime) || 'On Duty'}</span>
+                                      <span>In: {formatToIndian12Hr(rec.punchIn || rec.checkIn || rec.inTime) || '--:--'}</span>
+                                      <span>• Out: {formatToIndian12Hr(rec.punchOut || rec.checkOut || rec.outTime) || 'Missing Out'}</span>
                                       {rec.plant && <span>• {rec.plant}</span>}
                                       <span className="font-mono text-slate-400">({rec.date || activeHistoryDate})</span>
                                     </div>
@@ -2184,7 +2318,22 @@ export default function AdminDashboardPage() {
                                       Late Arrival
                                     </span>
                                   )}
-                                  <StatusBadge status={rec.status || 'Present'} size="xs" />
+                                  {(rec.status === 'Incomplete' || rec.isIncomplete || rec.incompleteFlag || (!rec.punchOut && rec.punchIn)) ? (
+                                    <>
+                                      <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                                        Incomplete
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenVerifyModal(rec)}
+                                        className="px-2 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] cursor-pointer"
+                                      >
+                                        Verify & Out
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <StatusBadge status={rec.status || 'Present'} size="xs" />
+                                  )}
                                 </div>
                               </div>
                             ));
@@ -2423,6 +2572,101 @@ export default function AdminDashboardPage() {
             </button>
           </div>
         </div>
+      </Modal>
+
+      {/* Admin Verification & Manual Punch-Out Modal */}
+      <Modal
+        isOpen={Boolean(verifyModalTarget)}
+        onClose={() => setVerifyModalTarget(null)}
+        title="Admin Verification & Manual Punch-Out"
+        subtitle={`Verify & close missed/9h+ shift for ${verifyModalTarget?.employeeName || ''} (${verifyModalTarget?.date || ''})`}
+        icon={ShieldCheck}
+      >
+        {verifyModalTarget && (() => {
+          const inMins = parseTimeToMinutes(verifyModalTarget.punchIn);
+          const outMins = parseTimeToMinutes(verifyForm.punchOutTime);
+          let gross = outMins - inMins;
+          if (gross < 0) gross += 1440;
+          const netMins = Math.max(0, gross - (Number(verifyForm.breakDeductionMins) || 0));
+          const netHours = Number((netMins / 60).toFixed(2));
+          const autoStatus = netMins >= 510 ? 'Present' : 'Half Day';
+          return (
+            <form onSubmit={handleSubmitVerifyModal} className="space-y-4 text-xs">
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-1">
+                <div className="font-bold text-slate-900">{verifyModalTarget.employeeName} ({verifyModalTarget.employeeId})</div>
+                <div className="text-[11px] text-slate-700 font-mono">
+                  Date: <strong>{verifyModalTarget.date}</strong> • Punch-In: <strong>{formatToIndian12Hr(verifyModalTarget.punchIn)}</strong>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="text-slate-700 font-bold block mb-1">Punch-Out Time *</label>
+                  <input
+                    type="time"
+                    required
+                    value={verifyForm.punchOutTime}
+                    onChange={(e) => setVerifyForm({ ...verifyForm, punchOutTime: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono font-bold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-700 font-bold block mb-1">Break Deduction (mins)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={240}
+                    value={verifyForm.breakDeductionMins}
+                    onChange={(e) => setVerifyForm({ ...verifyForm, breakDeductionMins: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono font-bold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-700 font-bold block mb-1">Final Status</label>
+                  <select
+                    value={verifyForm.status}
+                    onChange={(e) => setVerifyForm({ ...verifyForm, status: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-semibold text-slate-900"
+                  >
+                    <option value="Auto">Auto ({autoStatus})</option>
+                    <option value="Present">Present</option>
+                    <option value="Half Day">Half Day</option>
+                  </select>
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-[11px]">
+                <span className="text-slate-600 font-semibold">Net Duty Hours:</span>
+                <span className="font-mono font-bold text-emerald-700">{netHours} hrs</span>
+              </div>
+              <div>
+                <label className="text-slate-700 font-bold block mb-1">Admin Verification Notes *</label>
+                <textarea
+                  rows={2}
+                  required
+                  value={verifyForm.verificationNotes}
+                  onChange={(e) => setVerifyForm({ ...verifyForm, verificationNotes: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-900"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setVerifyModalTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 font-bold hover:bg-slate-100 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={verifySubmitting}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>{verifySubmitting ? 'Closing...' : 'Verify & Close Shift'}</span>
+                </button>
+              </div>
+            </form>
+          );
+        })()}
       </Modal>
 
       {/* Toast Notification */}

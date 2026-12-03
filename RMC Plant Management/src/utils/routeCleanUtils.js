@@ -200,20 +200,12 @@ export function filterGpsSpikes(points, maxDistMeters = 120) {
       const tNext = getPointTimestampMs(next);
       const dtWindowSec = tPrev && tNext ? Math.abs(tNext - tPrev) / 1000 : 0;
 
-      const isShortMultipathBounce =
-        dtWindowSec > 0 &&
-        dtWindowSec <= 300 &&
-        dPrevCurr > 100 &&
-        dCurrNext > 100 &&
-        dPrevNext <= 90;
-
       const isBriefBounce =
-        isShortMultipathBounce ||
-        (dtWindowSec > 0 &&
-          dtWindowSec <= 180 &&
-          dPrevCurr > 1500 &&
-          dCurrNext > 1500 &&
-          dPrevNext < (dPrevCurr + dCurrNext) * 0.35);
+        dtWindowSec > 0 &&
+        dtWindowSec <= 180 &&
+        dPrevCurr > 1500 &&
+        dCurrNext > 1500 &&
+        dPrevNext < (dPrevCurr + dCurrNext) * 0.35;
 
       if (isBriefBounce) {
         removedAny = true;
@@ -229,6 +221,137 @@ export function filterGpsSpikes(points, maxDistMeters = 120) {
 }
 
 /**
+ * 2a. Collapse stationary building / indoor dwell clusters (~60m cluster around stationary anchor)
+ * Protects Punch-In, Punch-Out, and Site Visit endpoints while preserving real outdoor
+ * multi-point movement once the user moves away (> 65m) or has good GPS accuracy.
+ */
+export function collapseStationaryBuildingDwell(
+  points,
+  clusterRadiusMeters = 60,
+  escapeRadiusMeters = 65
+) {
+  if (!Array.isArray(points) || points.length <= 1) return points || [];
+
+  const effectiveRadius = Math.max(clusterRadiusMeters, escapeRadiusMeters);
+  const cleaned = [];
+  let i = 0;
+
+  while (i < points.length) {
+    const anchor = points[i];
+    let j = i + 1;
+    let pathDistInCluster = 0;
+    let accSum = 0;
+    let accCount = 0;
+
+    const anchorAcc = Number(anchor?.accuracy);
+    if (Number.isFinite(anchorAcc) && anchorAcc > 0) {
+      accSum += anchorAcc;
+      accCount++;
+    }
+
+    while (j < points.length) {
+      const pt = points[j];
+      const distFromAnchor = getHaversineDistanceMeters(anchor, pt);
+      if (distFromAnchor > effectiveRadius) {
+        break;
+      }
+      pathDistInCluster += getHaversineDistanceMeters(points[j - 1], pt);
+      const ptAcc = Number(pt?.accuracy);
+      if (Number.isFinite(ptAcc) && ptAcc > 0) {
+        accSum += ptAcc;
+        accCount++;
+      }
+      j++;
+    }
+
+    const cluster = points.slice(i, j);
+    const reachedEndWithoutEscaping = j >= points.length;
+
+    if (cluster.length === 1) {
+      cleaned.push(cluster[0]);
+      i = j;
+      continue;
+    }
+
+    if (cluster.length === 2) {
+      // Collapse a single trailing un-protected indoor drift point that never leaves the stationary radius
+      if (reachedEndWithoutEscaping && !isProtectedShiftEndpoint(cluster[1])) {
+        const ptAcc = Number(cluster[1]?.accuracy);
+        const dist01 = getHaversineDistanceMeters(cluster[0], cluster[1]);
+        if (dist01 <= effectiveRadius && (!Number.isFinite(ptAcc) || ptAcc > 35 || dist01 <= clusterRadiusMeters)) {
+          cleaned.push(cluster[0]);
+          i = j;
+          continue;
+        }
+      }
+      cleaned.push(cluster[0], cluster[1]);
+      i = j;
+      continue;
+    }
+
+    const tStart = getPointTimestampMs(cluster[0]);
+    const tEnd = getPointTimestampMs(cluster[cluster.length - 1]);
+    const stayDurationMs = tStart > 0 && tEnd > 0 ? Math.abs(tEnd - tStart) : 0;
+    const netDist = getHaversineDistanceMeters(cluster[0], cluster[cluster.length - 1]);
+    const avgAcc = accCount > 0 ? accSum / accCount : null;
+
+    const isLongDwell = stayDurationMs >= 180000; // >= 3 minutes within stationary radius
+    const isOscillatingDrift = pathDistInCluster > Math.max(netDist * 1.8, 80);
+    const isPoorAccuracyCluster = avgAcc !== null && avgAcc > 35;
+
+    // Preserve real outdoor multi-point movement when user leaves > 65m with smooth forward progression or good GPS accuracy
+    const isGoodSlowOutdoorWalk =
+      !reachedEndWithoutEscaping &&
+      avgAcc !== null &&
+      avgAcc <= 25 &&
+      !isOscillatingDrift &&
+      netDist >= 40;
+    const hasGoodOutdoorMotion =
+      !reachedEndWithoutEscaping &&
+      !isLongDwell &&
+      !isOscillatingDrift &&
+      !isPoorAccuracyCluster &&
+      netDist >= 25;
+
+    const shouldCollapse =
+      !isGoodSlowOutdoorWalk &&
+      !hasGoodOutdoorMotion &&
+      (isLongDwell || isOscillatingDrift || isPoorAccuracyCluster || reachedEndWithoutEscaping);
+
+    if (shouldCollapse) {
+      const protectedPts = cluster.filter(isProtectedShiftEndpoint);
+      if (protectedPts.length > 0) {
+        for (const p of protectedPts) {
+          cleaned.push(p);
+        }
+      } else {
+        let sumLat = 0;
+        let sumLng = 0;
+        for (const p of cluster) {
+          sumLat += Number(p.lat);
+          sumLng += Number(p.lng);
+        }
+        cleaned.push({
+          ...cluster[0],
+          lat: Number((sumLat / cluster.length).toFixed(6)),
+          lng: Number((sumLng / cluster.length).toFixed(6)),
+          isHaltStop: true,
+          stayMinutes: stayDurationMs > 0 ? Math.round(stayDurationMs / 60000) : (cluster[0].stayMinutes || null),
+        });
+      }
+    } else {
+      for (const p of cluster) {
+        cleaned.push(p);
+      }
+    }
+
+    i = j;
+  }
+
+  return cleaned;
+}
+
+/**
  * 2. Collapse stationary stay points (Anti-Spider Algorithm)
  * When an employee stops at one place for 10-15+ minutes, GPS sensors create random wandering
  * lines ("spider web"). This function collapses that stationary jitter into a single centroid
@@ -240,6 +363,35 @@ export function filterStayPoints(points, maxRadiusMeters = 25, minStayDurationMs
   let cluster = [];
   let sumLat = 0;
   let sumLng = 0;
+
+  const flushCluster = () => {
+    if (cluster.length === 0) return;
+    const tStart = getPointTimestampMs(cluster[0]);
+    const tEnd = getPointTimestampMs(cluster[cluster.length - 1]);
+    const stayDuration = tStart && tEnd ? tEnd - tStart : 0;
+
+    if (stayDuration >= minStayDurationMs && cluster.length > 2) {
+      const protectedPts = cluster.filter(isProtectedShiftEndpoint);
+      if (protectedPts.length > 0) {
+        for (let j = 0; j < protectedPts.length; j++) {
+          cleaned.push(protectedPts[j]);
+        }
+      } else {
+        const centroid = {
+          ...cluster[0],
+          lat: Number((sumLat / cluster.length).toFixed(6)),
+          lng: Number((sumLng / cluster.length).toFixed(6)),
+          isHaltStop: true,
+          stayMinutes: Math.round(stayDuration / 60000),
+        };
+        cleaned.push(centroid);
+      }
+    } else {
+      for (let j = 0; j < cluster.length; j++) {
+        cleaned.push(cluster[j]);
+      }
+    }
+  };
 
   for (let i = 0; i < points.length; i++) {
     const p = points[i];
@@ -259,61 +411,20 @@ export function filterStayPoints(points, maxRadiusMeters = 25, minStayDurationMs
       sumLat += Number(p.lat);
       sumLng += Number(p.lng);
     } else {
-      // Cluster finished
-      const tStart = cluster[0].ts || (cluster[0].timestamp ? new Date(cluster[0].timestamp).getTime() : 0);
-      const tEnd = cluster[cluster.length - 1].ts || (cluster[cluster.length - 1].timestamp ? new Date(cluster[cluster.length - 1].timestamp).getTime() : 0);
-      const stayDuration = tStart && tEnd ? tEnd - tStart : 0;
-
-      if (stayDuration >= minStayDurationMs && cluster.length > 2) {
-        // Collapsed halt stay point
-        const centroid = {
-          ...cluster[0],
-          lat: Number((sumLat / cluster.length).toFixed(6)),
-          lng: Number((sumLng / cluster.length).toFixed(6)),
-          isHaltStop: true,
-          stayMinutes: Math.round(stayDuration / 60000),
-        };
-        cleaned.push(centroid);
-      } else {
-        // Normal transit points
-        for (let j = 0; j < cluster.length; j++) {
-          cleaned.push(cluster[j]);
-        }
-      }
-
+      flushCluster();
       cluster = [p];
       sumLat = Number(p.lat);
       sumLng = Number(p.lng);
     }
   }
 
-  // Check tail cluster
-  if (cluster.length > 0) {
-    const tStart = cluster[0].ts || (cluster[0].timestamp ? new Date(cluster[0].timestamp).getTime() : 0);
-    const tEnd = cluster[cluster.length - 1].ts || (cluster[cluster.length - 1].timestamp ? new Date(cluster[cluster.length - 1].timestamp).getTime() : 0);
-    const stayDuration = tStart && tEnd ? tEnd - tStart : 0;
-
-    if (stayDuration >= minStayDurationMs && cluster.length > 2) {
-      const centroid = {
-        ...cluster[0],
-        lat: Number((sumLat / cluster.length).toFixed(6)),
-        lng: Number((sumLng / cluster.length).toFixed(6)),
-        isHaltStop: true,
-        stayMinutes: Math.round(stayDuration / 60000),
-      };
-      cleaned.push(centroid);
-    } else {
-      for (let j = 0; j < cluster.length; j++) {
-        cleaned.push(cluster[j]);
-      }
-    }
-  }
+  flushCluster();
 
   return cleaned;
 }
 
 /**
- * 3. Filter micro stationary noise (< 15 meters)
+ * 3. Filter micro stationary noise (< 15 meters) while preserving protected shift endpoints
  */
 export function filterStationaryNoise(points, minDistMeters = 15) {
   if (!Array.isArray(points) || points.length === 0) return [];
@@ -321,13 +432,17 @@ export function filterStationaryNoise(points, minDistMeters = 15) {
 
   for (let i = 1; i < points.length; i++) {
     const dist = getHaversineDistanceMeters(cleaned[cleaned.length - 1], points[i]);
-    if (dist >= minDistMeters) {
+    if (dist >= minDistMeters || isProtectedShiftEndpoint(points[i])) {
       cleaned.push(points[i]);
     }
   }
 
-  // Always keep the final end punch-out point
-  if (points.length > 1 && cleaned[cleaned.length - 1] !== points[points.length - 1]) {
+  // Always keep the final end point if it is a protected Punch-Out / Site Visit endpoint
+  if (
+    points.length > 1 &&
+    cleaned[cleaned.length - 1] !== points[points.length - 1] &&
+    isProtectedShiftEndpoint(points[points.length - 1])
+  ) {
     cleaned.push(points[points.length - 1]);
   }
 
@@ -349,63 +464,33 @@ export function calculateAccurateRouteDistanceKm(cleanedPoints) {
 }
 
 /**
- * Collapses leading/full-shift indoor stationary GPS drift within buildingRadiusMeters of the shift start.
- * If the employee never left buildingRadiusMeters, returns the start anchor (and Punch-Out snapped to 0 km if ended).
- */
-export function collapseStationaryOriginDrift(points, buildingRadiusMeters = 120) {
-  if (!Array.isArray(points) || points.length <= 1) return points || [];
-  const anchor = points[0];
-  let firstExitIdx = -1;
-  for (let i = 1; i < points.length; i++) {
-    if (getHaversineDistanceMeters(anchor, points[i]) > buildingRadiusMeters) {
-      firstExitIdx = i;
-      break;
-    }
-  }
-
-  // Never left the stationary building/plant radius
-  if (firstExitIdx === -1) {
-    const lastPt = points[points.length - 1];
-    if (lastPt !== anchor && isProtectedShiftEndpoint(lastPt) && (lastPt.category === 'Punch-Out Location' || lastPt.status === 'Punch-Out Station')) {
-      return [
-        { ...anchor, stopNo: 1, distanceKm: 0.0, legKm: 0.0 },
-        { ...lastPt, stopNo: 2, distanceKm: 0.0, legKm: 0.0 },
-      ];
-    }
-    return [{ ...anchor, stopNo: 1, distanceKm: 0.0, legKm: 0.0 }];
-  }
-
-  // Strip intermediate indoor pre-departure drift before first real exit
-  return [anchor, ...points.slice(firstExitIdx)];
-}
-
-/**
  * Master Pipeline: Transforms raw GPS breadcrumbs into a clean, sharp, non-spider trajectory
  */
-export function cleanRawRoutePipeline(rawTrail) {
+export function cleanRawRoutePipeline(rawTrail, options = {}) {
   if (!Array.isArray(rawTrail) || rawTrail.length < 2) return rawTrail || [];
 
-  // Step 0: Prune extreme geographic anomalies / fake fallback jumps (> 50 km from route cluster)
-  let step0 = filterGeographicOutliers(rawTrail, 50000);
+  const outlierMeters = Number(options.outlierMeters) > 0 ? Number(options.outlierMeters) : 50000;
 
-  // Step 1: Remove impossible GPS teleports & indoor multipath bounces
+  // Step 0: Prune extreme geographic anomalies / fake fallback jumps (> 50 km from route cluster)
+  let step0 = filterGeographicOutliers(rawTrail, outlierMeters);
+
+  // Step 1: Remove impossible GPS teleports
   let step1 = filterGpsSpikes(step0, 120);
 
-  // Step 1b: Collapse stationary indoor origin drift (< 120m from Punch-In)
-  step1 = collapseStationaryOriginDrift(step1, 120);
-  if (step1.length < 2) return step1;
+  // Step 2: Collapse stationary building dwell (~60m cluster around anchor when never leaving 65m)
+  let step2 = collapseStationaryBuildingDwell(step1, 60, 65);
 
-  // Step 2: Collapse prolonged stationary halts within 60m into clean centroids (NO SPIDERS)
-  let step2 = filterStayPoints(step1, 60, 180000); // 60 meters radius, min 3 minutes
+  // Step 3: Collapse 10-15+ minute stops into stationary centroids (NO SPIDERS)
+  let step3 = filterStayPoints(step2, 25, 180000); // 25 meters radius, min 3 minutes
 
-  // Step 3: Strip stationary noise (< 40m)
-  let step3 = filterStationaryNoise(step2, 40);
+  // Step 4: Strip stationary noise
+  let step4 = filterStationaryNoise(step3, 12);
 
-  // Step 4: Re-calculate progressive distanceKm for every waypoint
+  // Step 5: Re-calculate progressive distanceKm for every waypoint
   let cumDistanceMeters = 0;
-  const finalWaypoints = step3.map((pt, idx) => {
+  const finalWaypoints = step4.map((pt, idx) => {
     if (idx > 0) {
-      cumDistanceMeters += getHaversineDistanceMeters(step3[idx - 1], pt);
+      cumDistanceMeters += getHaversineDistanceMeters(step4[idx - 1], pt);
     }
     return {
       ...pt,

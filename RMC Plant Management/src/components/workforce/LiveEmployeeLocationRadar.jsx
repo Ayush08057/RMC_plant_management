@@ -52,11 +52,21 @@ import {
   addEmployeeVisitedStop,
   removeEmployeeVisitedStop
 } from '../../services/routeTrackingService';
+import { calculateAccurateRouteDistanceKm, getHaversineDistanceMeters } from '../../utils/routeCleanUtils';
+import { nativeTracking } from '../../services/nativeTrackingBridge';
 import LiveInteractiveMap from './LiveInteractiveMap';
 
 export default function LiveEmployeeLocationRadar({ defaultPlant = 'All Plants' }) {
   const { user } = useAuth();
-  const { attendance, employees, plants, deleteEmployee, recordVisitedLocation } = useWorkforce();
+  const {
+    attendance,
+    employees,
+    plants,
+    deleteEmployee,
+    recordVisitedLocation,
+    updateAttendanceRecord,
+    clearEmployeeRouteStops,
+  } = useWorkforce();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedRoleFilter, setSelectedRoleFilter] = useState('All');
   const [selectedStatusFilter, setSelectedStatusFilter] = useState('All'); // 'All' | 'Punched In' | 'Punched Out' | 'Not Checked In'
@@ -552,16 +562,100 @@ export default function LiveEmployeeLocationRadar({ defaultPlant = 'All Plants' 
     setTimeout(() => setAdminPingMsg(null), 4000);
   };
 
-  // Handler to remove a visited stop
-  const handleRemoveVisitedStop = (stopNo) => {
-    if (!activeTarget || !stopNo) return;
-    removeEmployeeVisitedStop(activeTarget.id, stopNo);
+  // Handler to remove a visited stop (syncs both route history store and attendance_<companyId>.routeTrail)
+  const handleRemoveVisitedStop = async (stopOrNo) => {
+    if (!activeTarget || !stopOrNo) return;
+    const stopObj = typeof stopOrNo === 'object' ? stopOrNo : null;
+    const stopNo = stopObj ? stopObj.stopNo : stopOrNo;
+
+    removeEmployeeVisitedStop(activeTarget.id, stopOrNo);
     if (activeTarget.employeeId && activeTarget.employeeId !== activeTarget.id) {
-      removeEmployeeVisitedStop(activeTarget.employeeId, stopNo);
+      removeEmployeeVisitedStop(activeTarget.employeeId, stopOrNo);
     }
+
+    const targetRecord = activeTarget.record;
+    if (targetRecord?.id) {
+      const existingTrail = Array.isArray(targetRecord.routeTrail) ? targetRecord.routeTrail : [];
+      const hasIdentityFields = Boolean(
+        stopObj &&
+        (stopObj.ts || stopObj.timestamp || (stopObj.lat != null && stopObj.lng != null))
+      );
+      const filteredTrail = existingTrail
+        .filter((s) => {
+          if (!s) return false;
+          const isPunchIn = s.category === 'Punch-In Location' || s.category === 'Punch In' || s.status === 'Punch-In Station';
+          if (isPunchIn) return true;
+          if (hasIdentityFields) {
+            if (stopObj.ts && s.ts === stopObj.ts) return false;
+            if (stopObj.timestamp && s.timestamp === stopObj.timestamp) return false;
+            if (stopObj.lat != null && stopObj.lng != null && s.lat != null && s.lng != null) {
+              const dist = getHaversineDistanceMeters(
+                { lat: Number(stopObj.lat), lng: Number(stopObj.lng) },
+                { lat: Number(s.lat), lng: Number(s.lng) }
+              );
+              if (dist <= 25) return false;
+            }
+            return true;
+          }
+          if (stopNo != null && s.stopNo === stopNo) return false;
+          return true;
+        })
+        .map((s, idx) => ({ ...s, stopNo: idx + 1 }));
+
+      const recomputedKm = filteredTrail.length >= 2
+        ? Number(calculateAccurateRouteDistanceKm(filteredTrail).toFixed(1))
+        : 0.0;
+
+      if (typeof updateAttendanceRecord === 'function') {
+        await updateAttendanceRecord(targetRecord.id, {
+          routeTrail: filteredTrail,
+          totalDistanceKm: recomputedKm,
+        });
+      } else if (typeof clearEmployeeRouteStops === 'function') {
+        await clearEmployeeRouteStops(activeTarget.employeeId || activeTarget.id, { stopNo });
+      }
+    }
+
+    setSelectedStop(null);
     setRouteRefreshKey((k) => k + 1);
     setAdminPingMsg(`Removed visited stop #${stopNo}.`);
     setTimeout(() => setAdminPingMsg(null), 3000);
+  };
+
+  // Handler to reset/clear an employee's entire route trail (preserving Punch-In anchor if present)
+  const handleResetEmployeeRoute = async (empTarget = activeTarget) => {
+    if (!empTarget) return;
+    const empKey = empTarget.employeeId || empTarget.id;
+    deleteEmployeeRouteHistory(empKey);
+    if (empTarget.id && empTarget.id !== empKey) {
+      deleteEmployeeRouteHistory(empTarget.id);
+    }
+    if (empTarget.isCurrentUser) {
+      try {
+        nativeTracking.clearLocalTrail(empKey);
+      } catch {}
+    }
+
+    const resetAtIso = new Date().toISOString();
+    if (typeof clearEmployeeRouteStops === 'function') {
+      await clearEmployeeRouteStops(empKey, { clearAll: true, keepPunchIn: true });
+    } else if (empTarget.record?.id && typeof updateAttendanceRecord === 'function') {
+      const existingTrail = Array.isArray(empTarget.record.routeTrail) ? empTarget.record.routeTrail : [];
+      const punchInOnly = existingTrail
+        .filter((s) => s && (s.category === 'Punch-In Location' || s.category === 'Punch In' || s.status === 'Punch-In Station'))
+        .slice(0, 1)
+        .map((s) => ({ ...s, stopNo: 1, distanceKm: 0.0 }));
+      await updateAttendanceRecord(empTarget.record.id, {
+        routeTrail: punchInOnly,
+        totalDistanceKm: 0.0,
+        routeResetAt: resetAtIso,
+      });
+    }
+
+    setSelectedStop(null);
+    setRouteRefreshKey((k) => k + 1);
+    setAdminPingMsg(`Cleared route history for ${empTarget.name}.`);
+    setTimeout(() => setAdminPingMsg(null), 3500);
   };
 
   // Leg-by-leg kilometer analysis for driver & staff route tracking
@@ -627,6 +721,16 @@ export default function LiveEmployeeLocationRadar({ defaultPlant = 'All Plants' 
       deleteEmployeeRouteHistory(targetEmpId);
       if (targetId && targetId !== targetEmpId) {
         deleteEmployeeRouteHistory(targetId);
+      }
+
+      if (typeof clearEmployeeRouteStops === 'function') {
+        await clearEmployeeRouteStops(targetEmpId, { clearAll: true, keepPunchIn: false }).catch(() => {});
+      } else if (employeeToDelete.record?.id && typeof updateAttendanceRecord === 'function') {
+        await updateAttendanceRecord(employeeToDelete.record.id, {
+          routeTrail: [],
+          totalDistanceKm: 0.0,
+          routeResetAt: new Date().toISOString(),
+        }).catch(() => {});
       }
 
       setDriverTrips((prev) => {
@@ -1681,6 +1785,16 @@ export default function LiveEmployeeLocationRadar({ defaultPlant = 'All Plants' 
 
                       <button
                         type="button"
+                        onClick={() => handleResetEmployeeRoute(activeTarget)}
+                        className="px-3 py-1.5 rounded-xl font-bold text-xs border border-rose-700/70 bg-rose-950/70 hover:bg-rose-800 text-rose-200 transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+                        title="Reset and clear recorded route trail"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Reset Route</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => setRouteHistoryExpanded(!routeHistoryExpanded)}
                         className="p-1.5 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer border border-slate-700"
                         title={routeHistoryExpanded ? 'Reduce Ledger' : 'Expand Ledger'}
@@ -1924,7 +2038,7 @@ export default function LiveEmployeeLocationRadar({ defaultPlant = 'All Plants' 
                                       {!isStart && (
                                         <button
                                           type="button"
-                                          onClick={() => handleRemoveVisitedStop(stop.stopNo)}
+                                          onClick={() => handleRemoveVisitedStop(stop)}
                                           className="p-1 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
                                           title="Remove this visited location"
                                         >

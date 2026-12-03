@@ -40,12 +40,18 @@ import {
   LayoutGrid,
   ArrowLeft,
   Activity,
-  ChevronDown
+  ChevronDown,
+  Coffee
 } from 'lucide-react';
-import { useWorkforce } from '../../context/WorkforceContext';
+import {
+  useWorkforce,
+  attendanceMatchesEmployee,
+  resolveCanonicalEmployeeId,
+  resolveAttendancePunchInMs
+} from '../../context/WorkforceContext';
 import { useAuth } from '../../context/AuthContext';
 import { OFFICIAL_ROLE_ACCOUNTS, isDummyEmployee, isAdminPerson } from '../../data/mockUsers';
-import { formatToIndian12Hr, formatShiftRange, parseTimeToMinutes, getNowIndian12Hr, getLocalIstDateStr } from '../../utils/shiftUtils';
+import { formatToIndian12Hr, formatShiftRange, parseTimeToMinutes, convertTo24Hr, getNowIndian12Hr, getLocalIstDateStr } from '../../utils/shiftUtils';
 import DataTable from '../dashboard/DataTable';
 import StatusBadge from '../dashboard/StatusBadge';
 import { nativeTracking } from '../../services/nativeTrackingBridge';
@@ -55,27 +61,39 @@ import Modal from '../dashboard/Modal';
 import Toast from '../dashboard/Toast';
 import MobilePunchWidget from './MobilePunchWidget';
 
-function calculateLiveElapsedHours(punchIn, punchOut, storedWorkingHours, isOnline) {
-  if (storedWorkingHours !== undefined && storedWorkingHours !== null && Number(storedWorkingHours) > 0) {
-    return Number(Number(storedWorkingHours).toFixed(1));
+function calculateLiveElapsedHours(punchIn, punchOut, storedWorkingHours, isOnline, record = null) {
+  if (punchOut && storedWorkingHours !== undefined && storedWorkingHours !== null) {
+    return Number(Number(storedWorkingHours).toFixed(2));
   }
+  const breakMins = Number(record?.totalBreakMinutes || 0) + (
+    record?.isOnBreak && record?.breakStartTs
+      ? Math.max(0, (Date.now() - record.breakStartTs) / 60000)
+      : 0
+  );
   if (punchIn && punchOut) {
     const inMins = parseTimeToMinutes(punchIn);
     const outMins = parseTimeToMinutes(punchOut);
     let diff = outMins - inMins;
     if (diff < 0) diff += 1440;
-    return Number(Math.max(0.1, diff / 60).toFixed(1));
+    const netMins = Math.max(0, diff - breakMins);
+    return Number((netMins / 60).toFixed(2));
   }
   if (isOnline && punchIn) {
-    const now = new Date();
-    const inMins = parseTimeToMinutes(punchIn);
-    const nowMins = now.getHours() * 60 + now.getMinutes();
-    let diff = nowMins - inMins;
-    if (diff < 0) diff += 1440;
-    const hrs = Number((diff / 60).toFixed(1));
-    return hrs > 0 ? hrs : 0.1;
+    const punchInMs = resolveAttendancePunchInMs(record);
+    let diffMins = 0;
+    if (punchInMs > 0 && Date.now() >= punchInMs) {
+      diffMins = (Date.now() - punchInMs) / 60000;
+    } else {
+      const now = new Date();
+      const inMins = parseTimeToMinutes(punchIn);
+      const nowMins = now.getHours() * 60 + now.getMinutes();
+      diffMins = nowMins - inMins;
+      if (diffMins < 0) diffMins += 1440;
+    }
+    const netMins = Math.max(0, diffMins - breakMins);
+    return Number((netMins / 60).toFixed(2));
   }
-  return 0;
+  return storedWorkingHours !== undefined && storedWorkingHours !== null ? Number(Number(storedWorkingHours).toFixed(2)) : 0;
 }
 
 export default function AttendanceManagementView({
@@ -96,6 +114,7 @@ export default function AttendanceManagementView({
     submitDailyWork,
     checkIn,
     checkOut,
+    verifyAndManualPunchOut,
     addAttendanceRecord,
     updateAttendanceRecord,
     deleteAttendanceRecord,
@@ -316,14 +335,15 @@ export default function AttendanceManagementView({
   });
 
   // Helper: Calculate duty hours & OT based on company standard (09:00 AM - 06:00 PM, 9h shift, >= 8.5h Full Day, < 8.5h Half Day)
-  const calculateDutyHours = (inTime, outTime) => {
-    if (!inTime || !outTime) return { workingHours: 9, overtimeHours: 0, status: 'Present' };
+  const calculateDutyHours = (inTime, outTime, breakMins = 0) => {
+    if (!inTime || !outTime) return { workingHours: '', overtimeHours: 0, status: 'Present' };
     const totalInMins = parseTimeToMinutes(inTime);
     const totalOutMins = parseTimeToMinutes(outTime);
     let totalMins = totalOutMins - totalInMins;
     if (totalMins < 0) totalMins += 24 * 60; // night shift rollover
-    const workingHours = Number((totalMins / 60).toFixed(1));
-    const overtimeHours = workingHours > 9.0 ? Number((workingHours - 9.0).toFixed(1)) : 0;
+    const netMins = Math.max(0, totalMins - (Number(breakMins) || 0));
+    const workingHours = Number((netMins / 60).toFixed(2));
+    const overtimeHours = workingHours > 8.5 ? Number((workingHours - 8.5).toFixed(2)) : 0;
     const status = workingHours >= 8.5 ? 'Present' : 'Half Day';
     return { workingHours, overtimeHours, status };
   };
@@ -335,9 +355,9 @@ export default function AttendanceManagementView({
 
   // 1-Click Quick Punch Out for staff members (MANDATORY DEPARTMENT DAILY REPORT ENFORCED)
   const handleQuickPunchOut = async (emp) => {
-    const targetId = emp.employeeId || emp.id;
+    const targetId = resolveCanonicalEmployeeId(emp.employeeId || emp.id);
     const existingReport = (dailyWork || []).find(
-      (w) => (w.employeeId === targetId || w.employeeId === emp.id || w.employeeId === emp.employeeId) &&
+      (w) => attendanceMatchesEmployee({ employeeId: w.employeeId }, targetId) &&
         w.date === selectedDate
     );
 
@@ -355,13 +375,61 @@ export default function AttendanceManagementView({
       try { nativeTracking.stopForegroundTracking(); } catch (_) {}
       const rec = await Promise.race([
         checkOut(targetId, {
+          date: selectedDate,
           remarks: `Shift completed for ${emp.name}. Daily Report filed.`,
         }),
         new Promise((_, reject) => setTimeout(() => reject(new Error('Checkout operation timed out')), 4000))
       ]);
-      setToastMessage(`✓ Clocked OUT: ${emp.name} at ${formatToIndian12Hr(rec.punchOut)} (Duty: ${rec.workingHours}h)`);
+      setToastMessage(`✓ Clocked OUT: ${emp.name} at ${formatToIndian12Hr(rec.punchOut)} (Net Duty: ${rec.workingHours}h)`);
     } catch (err) {
       setToastMessage(err.message || 'Check-out failed');
+    }
+  };
+
+  // Admin Verification & Manual Punch-Out Modal State
+  const [verifyModalTarget, setVerifyModalTarget] = useState(null);
+  const [verifyForm, setVerifyForm] = useState({
+    punchOutTime: '18:00',
+    breakDeductionMins: 0,
+    status: 'Auto',
+    verificationNotes: '',
+  });
+  const [verifySubmitting, setVerifySubmitting] = useState(false);
+
+  const handleOpenVerifyPunchOut = (recordOrStaff) => {
+    const rec = recordOrStaff?.record || recordOrStaff;
+    if (!rec || !rec.punchIn) return;
+    setVerifyModalTarget(rec);
+    setVerifyForm({
+      punchOutTime: rec.punchOut ? convertTo24Hr(rec.punchOut) : '18:00',
+      breakDeductionMins: Number(rec.totalBreakMinutes || 0),
+      status: 'Auto',
+      verificationNotes: rec.adminVerificationNotes || `Verified by ${user?.name || 'Admin'}`,
+    });
+  };
+
+  const handleSubmitVerifyPunchOut = async (e) => {
+    e.preventDefault();
+    if (!verifyModalTarget) return;
+    if (!verifyForm.verificationNotes.trim()) {
+      setToastMessage('⚠️ Please enter Admin Verification Notes before manually closing this shift.');
+      return;
+    }
+    setVerifySubmitting(true);
+    try {
+      const updated = await verifyAndManualPunchOut(verifyModalTarget.id, {
+        punchOutTime: verifyForm.punchOutTime,
+        date: verifyModalTarget.date,
+        breakDeductionMins: Number(verifyForm.breakDeductionMins || 0),
+        status: verifyForm.status === 'Auto' ? undefined : verifyForm.status,
+        verificationNotes: verifyForm.verificationNotes.trim(),
+      });
+      setVerifyModalTarget(null);
+      setToastMessage(`✓ Verified & Closed: ${updated.employeeName} (${updated.date}) Out @ ${formatToIndian12Hr(updated.punchOut)} • Net: ${updated.workingHours}h`);
+    } catch (err) {
+      setToastMessage(err.message || 'Verification failed');
+    } finally {
+      setVerifySubmitting(false);
     }
   };
 
@@ -695,12 +763,28 @@ export default function AttendanceManagementView({
       const isOnline = hasIn && !hasOut;
       const isCompleted = hasIn && hasOut;
       const isTracked = isRoleGpsTracked(emp.role);
+      const isOnBreak = Boolean(isOnline && record?.isOnBreak);
+      const totalBreakMinutes = Number(record?.totalBreakMinutes || 0);
+      const punchInMs = resolveAttendancePunchInMs(record);
+      const elapsedSincePunchInHours = (isOnline && punchInMs > 0) ? Math.max(0, (Date.now() - punchInMs) / 3600000) : 0;
+      const isNineHoursElapsed = Boolean(isOnline && elapsedSincePunchInHours >= 9.0);
+      const isPastUnclosed = Boolean(record?.date && record.date < todayStr && hasIn && !hasOut);
+      const isIncomplete = Boolean(
+        !record?.verifiedByAdmin &&
+        (record?.isIncomplete || record?.incompleteFlag || record?.status === 'Incomplete' || isPastUnclosed || isNineHoursElapsed)
+      );
 
       let statusLabel = 'Not Clocked In';
       let statusTheme = 'slate';
-      if (isOnline) {
-        statusLabel = 'Present (On Duty)';
-        statusTheme = 'emerald';
+      if (isPastUnclosed || record?.status === 'Incomplete') {
+        statusLabel = 'Incomplete (Missed Out)';
+        statusTheme = 'rose';
+      } else if (isOnBreak) {
+        statusLabel = 'On Break / Lunch';
+        statusTheme = 'amber';
+      } else if (isOnline) {
+        statusLabel = isNineHoursElapsed ? '9h+ Elapsed (Pending Out)' : 'Present (On Duty)';
+        statusTheme = isNineHoursElapsed ? 'amber' : 'emerald';
       } else if (isCompleted) {
         const isHalfDay = record?.status === 'Half Day' || (record?.workingHours !== null && record?.workingHours !== undefined && Number(record.workingHours) < 8.5);
         if (isHalfDay) {
@@ -721,15 +805,10 @@ export default function AttendanceManagementView({
       let locationCoords = record?.gpsLocation || record?.lastKnownLocation || null;
       let locationSpeed = 0;
 
-      // Daily Work Report status: Strictly check if a real daily work report has been submitted
+      // Daily Work / Duty Completion Report status
       const staffReport = (dailyWork || []).find(
-        (w) => (
-          (w.employeeId && (
-            w.employeeId.toString().trim().toUpperCase() === (emp.employeeId || '').toString().trim().toUpperCase() ||
-            w.employeeId.toString().trim().toUpperCase() === (emp.id || '').toString().trim().toUpperCase()
-          ))
-        ) && w.date === selectedDate
-      );
+        (w) => attendanceMatchesEmployee({ employeeId: w.employeeId }, emp.employeeId || emp.id) && w.date === selectedDate
+      ) || (record?.dutyReport ? { ...record.dutyReport, workType: `${getRoleCategory(emp.role)} Duty Report`, date: selectedDate, status: 'Submitted' } : null);
       const isReportDone = Boolean(staffReport && staffReport.workDescription && staffReport.workDescription.trim().length > 0);
 
       // 1. Punctuality: Is employee on time or not? (Shift starts 09:00 AM, 15m grace)
@@ -751,26 +830,29 @@ export default function AttendanceManagementView({
         }
       }
 
-      // 2. Given Time / Duty Hours: Dynamically calculate real live elapsed hours
-      const currentHours = calculateLiveElapsedHours(record?.punchIn, record?.punchOut, record?.workingHours, isOnline);
+      // 2. Given Time / Duty Hours: Dynamically calculate real live net elapsed hours (breaks deducted)
+      const currentHours = calculateLiveElapsedHours(record?.punchIn, record?.punchOut, record?.workingHours, isOnline && !isPastUnclosed, record);
       const overtimeHours = Number(record?.overtimeHours || 0);
       let dutyComplianceLabel = 'Pending';
       let dutyComplianceBadge = 'slate';
       if (isCompleted) {
-        if (currentHours >= 9.0) {
+        if (currentHours >= 8.5) {
           dutyComplianceLabel = overtimeHours > 0 ? `Full Shift +${overtimeHours}h OT` : 'Full Shift Done (9h)';
           dutyComplianceBadge = 'emerald';
         } else {
           dutyComplianceLabel = `Partial Shift (${currentHours}h / 9h)`;
           dutyComplianceBadge = 'amber';
         }
+      } else if (isPastUnclosed || record?.status === 'Incomplete') {
+        dutyComplianceLabel = 'Missed Punch-Out (Verify)';
+        dutyComplianceBadge = 'rose';
       } else if (isOnline) {
-        dutyComplianceLabel = `In Progress (${currentHours}h / 9h)`;
-        dutyComplianceBadge = 'cyan';
+        dutyComplianceLabel = isOnBreak ? `On Break (${totalBreakMinutes}m)` : `In Progress (${currentHours}h / 9h)`;
+        dutyComplianceBadge = isOnBreak ? 'amber' : 'cyan';
       }
 
-      // 3. Today's Work Report: Only real submitted daily work report
-      const todayWorkSummary = (staffReport && staffReport.workDescription) ? staffReport.workDescription : '';
+      // 3. Today's Work Report: Only real submitted daily work / duty completion report
+      const todayWorkSummary = (staffReport && staffReport.workDescription) ? staffReport.workDescription : (record?.dutyReport?.workDescription || '');
 
       return {
         ...emp,
@@ -780,11 +862,21 @@ export default function AttendanceManagementView({
         isAndroidFacePunch: Boolean(record?.selfieUrl || emp.selfieUrl),
         faceMatchScore: record?.matchScore || (record?.selfieUrl ? '99.8%' : '98.5%'),
         todayReport: staffReport,
+        dutyReport: record?.dutyReport || null,
         isReportDone,
         punchIn: record?.punchIn || null,
         punchOut: record?.punchOut || null,
         workingHours: currentHours,
         overtimeHours,
+        isOnBreak,
+        totalBreakMinutes,
+        breaks: record?.breaks || [],
+        isNineHoursElapsed,
+        isPastUnclosed,
+        isIncomplete,
+        needsAdminVerification: Boolean(record?.needsAdminVerification || isIncomplete),
+        verifiedByAdmin: Boolean(record?.verifiedByAdmin),
+        manualPunchOutBy: record?.manualPunchOutBy || null,
         statusLabel,
         statusTheme,
         isOnline,
@@ -806,16 +898,29 @@ export default function AttendanceManagementView({
         todayWorkSummary,
       };
     });
-  }, [staffFiveRolesList, attendance, dailyWork, selectedDate, liveDutyTick]);
+  }, [staffFiveRolesList, attendance, dailyWork, selectedDate, liveDutyTick, todayStr]);
 
   const fiveRolesStats = useMemo(() => {
     const total = fiveRolesAttendanceDirectory.length;
     const present = fiveRolesAttendanceDirectory.filter((s) => s.isOnline).length;
     const completed = fiveRolesAttendanceDirectory.filter((s) => s.isCompleted).length;
+    const incomplete = fiveRolesAttendanceDirectory.filter((s) => s.isIncomplete).length;
+    const onBreak = fiveRolesAttendanceDirectory.filter((s) => s.isOnBreak).length;
     const notClocked = fiveRolesAttendanceDirectory.filter((s) => !s.isOnline && !s.isCompleted).length;
     const trackedMoving = fiveRolesAttendanceDirectory.filter((s) => s.isTracked && s.isOnline).length;
-    return { total, present, completed, notClocked, trackedMoving };
+    return { total, present, completed, incomplete, onBreak, notClocked, trackedMoving };
   }, [fiveRolesAttendanceDirectory]);
+
+  const incompleteAlerts = useMemo(() => {
+    return (attendance || []).filter((a) => {
+      if (!a || !a.punchIn || a.punchOut || a.verifiedByAdmin || isAdminPerson(a)) return false;
+      const recDate = a.date || (a.createdAt ? getLocalIstDateStr(a.createdAt) : '');
+      const isPast = Boolean(recDate && recDate < todayStr);
+      const punchInMs = resolveAttendancePunchInMs(a);
+      const elapsedHrs = punchInMs > 0 ? (Date.now() - punchInMs) / 3600000 : 0;
+      return Boolean(a.isIncomplete || a.incompleteFlag || a.needsAdminVerification || a.status === 'Incomplete' || isPast || elapsedHrs >= 9.0);
+    });
+  }, [attendance, todayStr, liveDutyTick]);
 
   const displayedStaffList = useMemo(() => {
     if (selectedRoleCategory === 'All') return fiveRolesAttendanceDirectory;
@@ -858,8 +963,8 @@ export default function AttendanceManagementView({
     setCorrForm({
       employeeId: record.employeeId,
       date: record.date,
-      requestedIn: record.punchIn || '09:00',
-      requestedOut: record.punchOut || '18:00',
+      requestedIn: record.punchIn ? convertTo24Hr(record.punchIn) : '09:00',
+      requestedOut: record.punchOut ? convertTo24Hr(record.punchOut) : '18:00',
       reason: '',
     });
     setShowCorrectionModal(true);
@@ -868,9 +973,9 @@ export default function AttendanceManagementView({
   const handleOpenEdit = (record) => {
     setEditingRecord(record);
     setEditForm({
-      punchIn: record.punchIn || '09:00',
-      punchOut: record.punchOut || '18:00',
-      workingHours: record.workingHours || 9,
+      punchIn: record.punchIn ? convertTo24Hr(record.punchIn) : '09:00',
+      punchOut: record.punchOut ? convertTo24Hr(record.punchOut) : '',
+      workingHours: record.workingHours ?? '',
       overtimeHours: record.overtimeHours || 0,
       status: record.status || 'Present',
       remarks: record.remarks || '',
@@ -1208,9 +1313,48 @@ export default function AttendanceManagementView({
   return (
     <div className="space-y-4">
 
-
-
-
+      {/* ADMIN ALERT BANNER: MISSED PUNCH-OUT / 9H+ VERIFICATION REQUIRED */}
+      {canManage && incompleteAlerts.length > 0 && (
+        <div className="p-3.5 rounded-2xl bg-gradient-to-r from-amber-50 via-rose-50/60 to-amber-50 border border-amber-300 shadow-xs space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-rose-100 border border-rose-300 text-rose-700 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-4 h-4" />
+              </div>
+              <div>
+                <h4 className="text-xs font-black text-slate-900">
+                  {incompleteAlerts.length} Incomplete / 9h+ Missed Punch-Out {incompleteAlerts.length === 1 ? 'Session' : 'Sessions'} Need Admin Verification
+                </h4>
+                <p className="text-[11px] text-slate-600">
+                  Review punch-in details, verify duty & break hours, and manually close open sessions.
+                </p>
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {incompleteAlerts.map((rec) => (
+              <div
+                key={rec.id}
+                className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-white border border-amber-200 shadow-2xs text-xs"
+              >
+                <div className="min-w-0">
+                  <span className="font-bold text-slate-900">{rec.employeeName || rec.employeeId}</span>
+                  <span className="text-slate-400 mx-1">•</span>
+                  <span className="font-mono text-[11px] text-slate-600">{rec.date} (In: {formatToIndian12Hr(rec.punchIn)})</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleOpenVerifyPunchOut(rec)}
+                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+                >
+                  <ShieldCheck className="w-3 h-3" />
+                  <span>Verify & Manual Punch-Out</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* ========================================================
               SIMPLE STAFF ATTENDANCE SYSTEM (CLIENTS 5 KEY ROLES)
@@ -1261,6 +1405,24 @@ export default function AttendanceManagementView({
                   <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-2xs" />
                   <span className="font-mono font-bold">{fiveRolesStats.present}</span> On Duty
                 </span>
+                {fiveRolesStats.onBreak > 0 && (
+                  <>
+                    <span className="text-slate-300 text-xs">|</span>
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-700">
+                      <span className="w-2 h-2 rounded-full bg-amber-500 shadow-2xs" />
+                      <span className="font-mono font-bold">{fiveRolesStats.onBreak}</span> On Break
+                    </span>
+                  </>
+                )}
+                {fiveRolesStats.incomplete > 0 && (
+                  <>
+                    <span className="text-slate-300 text-xs">|</span>
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-rose-700">
+                      <span className="w-2 h-2 rounded-full bg-rose-500 shadow-2xs" />
+                      <span className="font-mono font-bold">{fiveRolesStats.incomplete}</span> Incomplete
+                    </span>
+                  </>
+                )}
                 <span className="text-slate-300 text-xs">|</span>
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-700">
                   <span className="w-2 h-2 rounded-full bg-blue-500 shadow-2xs" />
@@ -1414,6 +1576,27 @@ export default function AttendanceManagementView({
                                   <Smartphone className="w-2.5 h-2.5 text-slate-400" />
                                   <span>Mobile Punch</span>
                                 </span>
+
+                                {staff.isOnBreak && (
+                                  <span className="inline-flex items-center gap-1 text-[9.5px] font-bold text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded-md">
+                                    <Coffee className="w-2.5 h-2.5" />
+                                    <span>On Break</span>
+                                  </span>
+                                )}
+
+                                {staff.isIncomplete && (
+                                  <span className="inline-flex items-center gap-1 text-[9.5px] font-bold text-rose-800 bg-rose-100 border border-rose-300 px-1.5 py-0.5 rounded-md">
+                                    <AlertTriangle className="w-2.5 h-2.5" />
+                                    <span>{staff.isPastUnclosed ? 'Incomplete' : '9h+ Pending Out'}</span>
+                                  </span>
+                                )}
+
+                                {staff.verifiedByAdmin && (
+                                  <span className="inline-flex items-center gap-1 text-[9px] font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded-md">
+                                    <ShieldCheck className="w-2.5 h-2.5" />
+                                    <span>Admin Verified</span>
+                                  </span>
+                                )}
                               </div>
                             </div>
                           ) : (
@@ -1439,12 +1622,20 @@ export default function AttendanceManagementView({
                                 <span className={`text-xs sm:text-[13px] font-bold ${isClockedIn ? 'text-slate-900' : 'text-slate-400'}`}>
                                   {isClockedIn ? `${hours}h` : '--'}
                                 </span>
-                                <span className="text-[10px] text-slate-400 font-sans font-medium">/ 9h shift</span>
+                                <span className="text-[10px] text-slate-400 font-sans font-medium">/ 9h net</span>
                               </div>
                               <div>
                                 {staff.isCompleted ? (
                                   <span className="inline-block text-[9.5px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.2 rounded border border-emerald-200">
-                                    Completed (9h)
+                                    Completed ({hours}h)
+                                  </span>
+                                ) : staff.isIncomplete ? (
+                                  <span className="inline-block text-[9.5px] font-bold text-rose-700 bg-rose-50 px-1.5 py-0.2 rounded border border-rose-200">
+                                    Missed Out
+                                  </span>
+                                ) : staff.isOnBreak ? (
+                                  <span className="inline-block text-[9.5px] font-bold text-amber-800 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200">
+                                    On Break
                                   </span>
                                 ) : isClockedIn ? (
                                   <span className="inline-block text-[9.5px] font-bold text-blue-700 bg-blue-50 px-1.5 py-0.2 rounded border border-blue-200">
@@ -1458,14 +1649,22 @@ export default function AttendanceManagementView({
                               </div>
                             </div>
 
+                            {staff.totalBreakMinutes > 0 && (
+                              <div className="text-[10px] text-amber-700 font-medium">
+                                ☕ Break deducted: {staff.totalBreakMinutes}m
+                              </div>
+                            )}
+
                             {/* Visual Progress Bar */}
                             <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden border border-slate-200/60">
                               <div
                                 className={`h-full rounded-full transition-all duration-500 ${staff.isCompleted
                                     ? 'bg-emerald-500'
-                                    : isClockedIn
-                                      ? 'bg-gradient-to-r from-blue-500 to-indigo-500'
-                                      : 'bg-transparent'
+                                    : staff.isIncomplete
+                                      ? 'bg-rose-500'
+                                      : isClockedIn
+                                        ? 'bg-gradient-to-r from-blue-500 to-indigo-500'
+                                        : 'bg-transparent'
                                   }`}
                                 style={{ width: `${progressPct}%` }}
                               />
@@ -1473,39 +1672,56 @@ export default function AttendanceManagementView({
                           </div>
                         </td>
 
-                        {/* 4. TODAY'S WORK REPORT */}
+                        {/* 4. TODAY'S WORK REPORT & ADMIN ACTIONS */}
                         <td className="py-3 px-4 sm:px-5 align-middle">
-                          {hasReport ? (
-                            <div className="flex items-center gap-2">
-                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-300/80 px-2 py-0.5 rounded-md shadow-2xs shrink-0">
-                                <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
-                                <span>Report Filed</span>
-                              </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {hasReport ? (
+                              <>
+                                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-300/80 px-2 py-0.5 rounded-md shadow-2xs shrink-0">
+                                  <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                                  <span>Report Filed</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenReportModal(staff, false)}
+                                  className="px-2 py-0.5 rounded-lg bg-slate-50 hover:bg-slate-100 text-blue-600 hover:text-blue-700 border border-slate-200 text-[10.5px] font-semibold transition-colors cursor-pointer shadow-2xs shrink-0 flex items-center gap-1"
+                                >
+                                  <Eye className="w-3 h-3 text-blue-600" />
+                                  <span>View / Edit</span>
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-800 bg-amber-50 border border-amber-300/80 px-2 py-0.5 rounded-md shadow-2xs shrink-0">
+                                  <Clock className="w-3 h-3 text-amber-600 shrink-0" />
+                                  <span>Pending</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenReportModal(staff, false)}
+                                  className="px-2 py-0.5 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 text-[10.5px] font-semibold transition-colors cursor-pointer shadow-2xs flex items-center gap-1 shrink-0"
+                                >
+                                  <Plus className="w-3 h-3 text-blue-600" />
+                                  <span>File Report</span>
+                                </button>
+                              </>
+                            )}
+                            {canManage && staff.record && (staff.isOnline || staff.isIncomplete) && (
                               <button
                                 type="button"
-                                onClick={() => handleOpenReportModal(staff, false)}
-                                className="px-2 py-0.5 rounded-lg bg-slate-50 hover:bg-slate-100 text-blue-600 hover:text-blue-700 border border-slate-200 text-[10.5px] font-semibold transition-colors cursor-pointer shadow-2xs shrink-0 flex items-center gap-1"
+                                onClick={() => staff.isIncomplete ? handleOpenVerifyPunchOut(staff) : handleQuickPunchOut(staff)}
+                                className={`px-2 py-0.5 rounded-lg text-[10.5px] font-bold flex items-center gap-1 transition-colors cursor-pointer shadow-2xs shrink-0 ${
+                                  staff.isIncomplete
+                                    ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                                    : 'bg-slate-800 hover:bg-slate-900 text-white'
+                                }`}
+                                title={staff.isIncomplete ? 'Verify & Manual Punch-Out' : 'Clock Out'}
                               >
-                                <Eye className="w-3 h-3 text-blue-600" />
-                                <span>View / Edit</span>
+                                <ShieldCheck className="w-3 h-3" />
+                                <span>{staff.isIncomplete ? 'Verify & Out' : 'Clock Out'}</span>
                               </button>
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-2">
-                              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-800 bg-amber-50 border border-amber-300/80 px-2 py-0.5 rounded-md shadow-2xs shrink-0">
-                                <Clock className="w-3 h-3 text-amber-600 shrink-0" />
-                                <span>Pending</span>
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleOpenReportModal(staff, false)}
-                                className="px-2 py-0.5 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 text-[10.5px] font-semibold transition-colors cursor-pointer shadow-2xs flex items-center gap-1 shrink-0"
-                              >
-                                <Plus className="w-3 h-3 text-blue-600" />
-                                <span>File Report</span>
-                              </button>
-                            </div>
-                          )}
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -3354,10 +3570,25 @@ export default function AttendanceManagementView({
                           {staff.isReportDone ? '✓ Submitted' : 'Pending'}
                         </span>
                       </div>
-                      <div className="p-2 rounded-lg bg-white/80 border border-slate-200/70">
+                      <div className="p-2 rounded-lg bg-white/80 border border-slate-200/70 space-y-1">
                         <p className="text-xs text-slate-800 leading-snug line-clamp-3">
                           {staff.todayWorkSummary || 'No work summary submitted today.'}
                         </p>
+                        {staff.dutyReport?.equipmentStatus && (
+                          <div className="text-[10px] font-semibold text-slate-600">
+                            Condition: <span className="text-slate-900">{staff.dutyReport.equipmentStatus}</span>
+                          </div>
+                        )}
+                        {staff.dutyReport?.pendingNotes && (
+                          <div className="text-[10px] text-slate-600 truncate">
+                            Handover: {staff.dutyReport.pendingNotes}
+                          </div>
+                        )}
+                        {staff.totalBreakMinutes > 0 && (
+                          <div className="text-[10px] font-semibold text-amber-700">
+                            ☕ Break Deducted: {staff.totalBreakMinutes} mins
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -3466,7 +3697,7 @@ export default function AttendanceManagementView({
                     </div>
                   )}
 
-                  {staff.isOnline && (
+                  {staff.isOnline && !staff.isIncomplete && (
                     <button
                       type="button"
                       onClick={() => {
@@ -3477,6 +3708,20 @@ export default function AttendanceManagementView({
                     >
                       <Square className="w-3.5 h-3.5 fill-current" />
                       <span>Clock Out</span>
+                    </button>
+                  )}
+
+                  {canManage && staff.record && staff.isIncomplete && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowDetailModal(false);
+                        handleOpenVerifyPunchOut(staff);
+                      }}
+                      className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-xs cursor-pointer flex items-center gap-1.5 transition-colors"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>Verify & Manual Punch-Out</span>
                     </button>
                   )}
                 </div>
@@ -3565,6 +3810,116 @@ export default function AttendanceManagementView({
           </div>
         </div>
       )}
+
+      {/* Admin Verification & Manual Punch-Out Modal (Missed / 9h+ Sessions) */}
+      <Modal
+        isOpen={Boolean(verifyModalTarget)}
+        onClose={() => setVerifyModalTarget(null)}
+        title="Admin Verification & Manual Punch-Out"
+        subtitle={`Verify duty & manually close session for ${verifyModalTarget?.employeeName || ''} (${verifyModalTarget?.date || ''})`}
+        icon={ShieldCheck}
+      >
+        {verifyModalTarget && (() => {
+          const previewMetrics = calculateDutyHours(
+            verifyModalTarget.punchIn,
+            verifyForm.punchOutTime,
+            verifyForm.breakDeductionMins
+          );
+          return (
+            <form onSubmit={handleSubmitVerifyPunchOut} className="space-y-4 text-xs">
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-900">{verifyModalTarget.employeeName} ({verifyModalTarget.employeeId})</span>
+                  <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200">
+                    {verifyModalTarget.status === 'Incomplete' ? 'Incomplete / Missed Out' : '9h+ Verification'}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-700 font-mono">
+                  Date: <strong>{verifyModalTarget.date}</strong> • Punch-In: <strong>{formatToIndian12Hr(verifyModalTarget.punchIn)}</strong>
+                </div>
+                {Number(verifyModalTarget.totalBreakMinutes || 0) > 0 && (
+                  <div className="text-[11px] text-amber-800 font-semibold">
+                    Logged Breaks: {verifyModalTarget.totalBreakMinutes} mins
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="text-slate-700 font-bold block mb-1">Verified Punch-Out Time *</label>
+                  <input
+                    type="time"
+                    required
+                    value={verifyForm.punchOutTime}
+                    onChange={(e) => setVerifyForm({ ...verifyForm, punchOutTime: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono font-bold text-slate-900 focus:bg-white focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-700 font-bold block mb-1">Break Deduction (mins)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={240}
+                    value={verifyForm.breakDeductionMins}
+                    onChange={(e) => setVerifyForm({ ...verifyForm, breakDeductionMins: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono font-bold text-slate-900 focus:bg-white focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-700 font-bold block mb-1">Final Status</label>
+                  <select
+                    value={verifyForm.status}
+                    onChange={(e) => setVerifyForm({ ...verifyForm, status: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-semibold text-slate-900 focus:bg-white focus:border-blue-500"
+                  >
+                    <option value="Auto">Auto ({previewMetrics.status || 'Present'})</option>
+                    <option value="Present">Present (Full Day)</option>
+                    <option value="Half Day">Half Day</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-[11px]">
+                <span className="text-slate-600 font-semibold">Computed Net Duty Hours:</span>
+                <span className="font-mono font-bold text-emerald-700">
+                  {previewMetrics.workingHours || 0}h net (OT: {previewMetrics.overtimeHours || 0}h)
+                </span>
+              </div>
+
+              <div>
+                <label className="text-slate-700 font-bold block mb-1">Admin Verification Notes *</label>
+                <textarea
+                  rows={2}
+                  required
+                  value={verifyForm.verificationNotes}
+                  onChange={(e) => setVerifyForm({ ...verifyForm, verificationNotes: e.target.value })}
+                  placeholder="e.g. Verified shift end time with plant manager / site supervisor..."
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 focus:bg-white focus:border-blue-500"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setVerifyModalTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 font-bold hover:bg-slate-100 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={verifySubmitting}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold flex items-center gap-1.5 shadow-sm cursor-pointer"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>{verifySubmitting ? 'Verifying & Closing...' : 'Verify & Close Shift'}</span>
+                </button>
+              </div>
+            </form>
+          );
+        })()}
+      </Modal>
 
       <Toast message={toastMessage} onClose={() => setToastMessage(null)} />
     </div>

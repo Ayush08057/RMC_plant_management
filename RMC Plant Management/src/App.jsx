@@ -69,28 +69,39 @@ export default function App() {
         } catch {}
       }
 
-      // Day-to-Day Attendance Isolation: Close any unclosed past-day records without injecting fake GPS coordinates
+      // Day-to-Day Attendance Isolation: Flag any unclosed past-day records as Incomplete without fabricating Punch-Out or GPS
       const todayStr = getLocalIstDateStr();
       const sanitizeAttendanceList = (list) => {
         if (!Array.isArray(list)) return [];
         return list.map((a) => {
           if (!a) return a;
-          const aDate = a.date || (a.createdAt ? a.createdAt.split('T')[0] : '');
+          const aDate = a.date || (a.createdAt ? getLocalIstDateStr(a.createdAt) : '');
           const isPastDate = aDate && aDate < todayStr;
           const updated = { ...a };
 
-          // If from past date and was left open (punchIn without punchOut), close it for that past date
-          if (isPastDate && updated.punchIn && !updated.punchOut) {
-            updated.punchOut = '06:00 PM';
-            updated.workingHours = 9.0;
-            updated.status = 'Present';
-            updated.completionStatus = 'Full Day';
+          // If from past date and left open (punchIn without punchOut), flag incomplete for Admin verification
+          if (isPastDate && updated.punchIn && !updated.punchOut && !updated.verifiedByAdmin) {
+            updated.isIncomplete = true;
+            updated.incompleteFlag = true;
+            updated.needsAdminVerification = true;
+            updated.status = 'Incomplete';
+            updated.completionStatus = 'Incomplete - Missed Punch Out';
+            updated.missedPunchOutAt = updated.missedPunchOutAt || new Date().toISOString();
+            if (updated.workingHours === undefined || updated.workingHours === null) {
+              updated.workingHours = 0;
+            }
           }
           return updated;
         });
       };
 
-      const attKeys = ['rmc_attendance_v1', 'rmc_workforce_data_v1', 'rmc_workforce_data_v1_company_01', 'rmc_workforce_data_v1_company_default'];
+      const attKeys = new Set(['rmc_attendance_v1', 'rmc_workforce_data_v1', 'rmc_workforce_data_v1_company_01', 'rmc_workforce_data_v1_company_default']);
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('rmc_workforce_state_')) {
+          attKeys.add(k);
+        }
+      }
       attKeys.forEach((key) => {
         try {
           const raw = localStorage.getItem(key);

@@ -20,9 +20,16 @@ import {
   History,
   Briefcase,
   Radio,
-  ChevronRight
+  ChevronRight,
+  Coffee,
+  Play,
+  Pause,
+  Upload,
+  Paperclip,
+  AlertTriangle,
+  Bell
 } from 'lucide-react';
-import { useWorkforce, resolveCanonicalEmployeeId } from '../../context/WorkforceContext';
+import { useWorkforce, resolveCanonicalEmployeeId, attendanceMatchesEmployee, resolveAttendancePunchInMs } from '../../context/WorkforceContext';
 import { useAuth } from '../../context/AuthContext';
 import { formatToIndian12Hr, getNowIndian12Hr, parseTimeToMinutes, getLocalIstDateStr } from '../../utils/shiftUtils';
 import { OFFICIAL_ROLE_ACCOUNTS } from '../../data/mockUsers';
@@ -42,7 +49,9 @@ export default function MobilePunchWidget({
     attendance, 
     employees, 
     checkIn, 
-    checkOut, 
+    checkOut,
+    startBreak,
+    resumeDuty,
     submitDailyWork, 
     resetTodayAttendance, 
     updateLiveEmployeeLocation 
@@ -50,6 +59,8 @@ export default function MobilePunchWidget({
   const isAdmin = user?.role === 'Admin' || user?.role === 'Owner / Director';
   
   const [loading, setLoading] = useState(false);
+  const [breakLoading, setBreakLoading] = useState(false);
+  const [breakReason, setBreakReason] = useState('Lunch Break');
   const [error, setError] = useState(null);
   const [successMsg, setSuccessMsg] = useState(null);
   
@@ -276,46 +287,68 @@ export default function MobilePunchWidget({
   const userTodayRecord = useMemo(() => {
     const targetEmpId = (activeEmployee?.employeeId || activeEmployee?.id || selectedEmpId || '').toString().trim().toUpperCase();
     if (!targetEmpId) return null;
-    const matchesEmp = (a) => a.employeeId && (
-      a.employeeId.toString().trim().toUpperCase() === targetEmpId ||
-      (targetEmpId === 'SS-001' && a.employeeId.toString().trim().toUpperCase() === 'USR-SS-001') ||
-      (targetEmpId === 'DIS-001' && a.employeeId.toString().trim().toUpperCase() === 'USR-DIS-001') ||
-      (targetEmpId === 'PM-001' && a.employeeId.toString().trim().toUpperCase() === 'USR-PM-001') ||
-      (targetEmpId === 'ACC-001' && a.employeeId.toString().trim().toUpperCase() === 'USR-ACC-001') ||
-      (targetEmpId === 'QC-001' && a.employeeId.toString().trim().toUpperCase() === 'USR-QC-001') ||
-      (targetEmpId === 'DRV-001' && a.employeeId.toString().trim().toUpperCase() === 'USR-DV-001')
-    );
-    const todayRec = (attendance || []).find((a) => a.date === todayStr && matchesEmp(a));
+    const todayRec = (attendance || []).find((a) => {
+      const aDate = a.date || (a.createdAt ? getLocalIstDateStr(a.createdAt) : '');
+      return aDate === todayStr && attendanceMatchesEmployee(a, targetEmpId);
+    });
     if (todayRec) return todayRec;
-    // Fallback for active night shift started yesterday and still open after midnight
-    return (attendance || []).find((a) => a.date === yesterdayStr && matchesEmp(a) && Boolean(a.punchIn) && !a.punchOut) || null;
+    // Fallback for active night shift / unclosed shift started yesterday
+    return (attendance || []).find((a) => {
+      const aDate = a.date || (a.createdAt ? getLocalIstDateStr(a.createdAt) : '');
+      return aDate === yesterdayStr && attendanceMatchesEmployee(a, targetEmpId) && Boolean(a.punchIn) && !a.punchOut;
+    }) || null;
   }, [attendance, todayStr, yesterdayStr, activeEmployee, selectedEmpId]);
 
   const hasPunchedIn = Boolean(userTodayRecord?.punchIn);
   const hasPunchedOut = Boolean(userTodayRecord?.punchOut);
+  const isOnBreak = Boolean(userTodayRecord?.isOnBreak);
+  const breaksList = Array.isArray(userTodayRecord?.breaks) ? userTodayRecord.breaks : [];
   hasPunchedInRef.current = hasPunchedIn;
   const displayPhoto = capturedPhoto || (hasPunchedIn ? userTodayRecord?.selfieUrl : null);
 
   // Past attendance records for this employee (for Activity tab)
   const employeeHistoryRecords = useMemo(() => {
+    const targetEmpId = (activeEmployee?.employeeId || activeEmployee?.id || selectedEmpId || '').toString().trim().toUpperCase();
     return (attendance || []).filter(
-      (a) => (a.employeeId && (
-        a.employeeId.toUpperCase() === (activeEmployee.employeeId || '').toUpperCase() ||
-        a.employeeId.toUpperCase() === (activeEmployee.id || '').toUpperCase() ||
-        a.employeeId.toUpperCase() === (selectedEmpId || '').toUpperCase()
-      ))
+      (a) => attendanceMatchesEmployee(a, targetEmpId)
     ).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   }, [attendance, activeEmployee, selectedEmpId]);
 
-  // Daily Work Report form fields (mandatory before Punch Out - clean & empty)
+  // Daily Duty Completion Report form fields (mandatory before Punch Out - clean & empty)
   const [dailyReportData, setDailyReportData] = useState({
     workDescription: '',
-    hoursWorked: 8,
+    equipmentStatus: 'Normal / All Clear',
+    pendingNotes: '',
+    hoursWorked: 0,
     vehicleNo: user?.assignedMixer || '',
     tripsCount: '',
     deliveredM3: '',
+    attachmentUrl: '',
+    attachmentName: '',
     remarks: '',
   });
+  const reportFileInputRef = useRef(null);
+
+  const handleReportAttachmentChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      setWorkReportError('Attachment file must be under 2 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const result = ev.target?.result;
+      if (result) {
+        setDailyReportData((prev) => ({
+          ...prev,
+          attachmentUrl: String(result),
+          attachmentName: file.name,
+        }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   // Background GPS Acquisition with Multi-Tiered Geolocation
   const acquireGpsLocation = async (forceFresh = false, defaultStation = null) => {
@@ -482,29 +515,74 @@ export default function MobilePunchWidget({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasPunchedIn]);
 
-  // Live ticking duty timer when on duty
+  // Live ticking duty & break timers when on duty
   const [elapsedDutySeconds, setElapsedDutySeconds] = useState(0);
+  const [grossElapsedSeconds, setGrossElapsedSeconds] = useState(0);
+  const [activeBreakSeconds, setActiveBreakSeconds] = useState(0);
+  const [totalBreakSecondsLive, setTotalBreakSecondsLive] = useState(0);
 
   useEffect(() => {
-    if (!hasPunchedIn || hasPunchedOut) return;
+    if (!hasPunchedIn || hasPunchedOut) {
+      setElapsedDutySeconds(0);
+      setGrossElapsedSeconds(0);
+      setActiveBreakSeconds(0);
+      setTotalBreakSecondsLive(0);
+      return;
+    }
 
-    const calcElapsed = () => {
-      if (!userTodayRecord?.punchIn) return 0;
-      const punchMins = parseTimeToMinutes(userTodayRecord.punchIn);
-      const now = new Date();
-      const nowMins = now.getHours() * 60 + now.getMinutes();
-      let diffMins = nowMins - punchMins;
-      if (diffMins < 0) diffMins += 1440;
-      return (diffMins * 60) + now.getSeconds();
+    const calcTimers = () => {
+      if (!userTodayRecord?.punchIn) return;
+      const nowMs = Date.now();
+      const punchInMs = resolveAttendancePunchInMs(userTodayRecord);
+      let grossSecs = 0;
+      if (punchInMs > 0 && nowMs >= punchInMs) {
+        grossSecs = Math.floor((nowMs - punchInMs) / 1000);
+      } else {
+        const punchMins = parseTimeToMinutes(userTodayRecord.punchIn);
+        const now = new Date(nowMs);
+        const nowMins = now.getHours() * 60 + now.getMinutes();
+        let diffMins = nowMins - punchMins;
+        if (diffMins < 0) diffMins += 1440;
+        grossSecs = (diffMins * 60) + now.getSeconds();
+      }
+
+      const breaks = Array.isArray(userTodayRecord.breaks) ? userTodayRecord.breaks : [];
+      const closedBreakSecs = breaks.reduce((sum, b) => {
+        if (b.endTime || b.endTs) {
+          return sum + (Number(b.durationSeconds) || Math.round((Number(b.durationMinutes) || 0) * 60));
+        }
+        return sum;
+      }, 0);
+
+      let currBreakSecs = 0;
+      if (userTodayRecord.isOnBreak) {
+        const openBrk = breaks.find((b) => !b.endTime && !b.endTs);
+        const brkStartMs = userTodayRecord.breakStartTs || openBrk?.startTs || 0;
+        if (brkStartMs > 0) {
+          currBreakSecs = Math.max(0, Math.floor((nowMs - brkStartMs) / 1000));
+        } else if (userTodayRecord.breakStartTime) {
+          const brkMins = parseTimeToMinutes(userTodayRecord.breakStartTime);
+          const now = new Date(nowMs);
+          const nowMins = now.getHours() * 60 + now.getMinutes();
+          let diffMins = nowMins - brkMins;
+          if (diffMins < 0) diffMins += 1440;
+          currBreakSecs = (diffMins * 60) + now.getSeconds();
+        }
+      }
+
+      const totalBrkSecs = closedBreakSecs + currBreakSecs;
+      const netDutySecs = Math.max(0, grossSecs - totalBrkSecs);
+      setGrossElapsedSeconds(grossSecs);
+      setActiveBreakSeconds(currBreakSecs);
+      setTotalBreakSecondsLive(totalBrkSecs);
+      setElapsedDutySeconds(netDutySecs);
     };
 
-    setElapsedDutySeconds(calcElapsed());
-    const interval = setInterval(() => {
-      setElapsedDutySeconds(calcElapsed());
-    }, 1000);
+    calcTimers();
+    const interval = setInterval(calcTimers, 1000);
 
     return () => clearInterval(interval);
-  }, [hasPunchedIn, hasPunchedOut, userTodayRecord?.punchIn]);
+  }, [hasPunchedIn, hasPunchedOut, userTodayRecord]);
 
   // Ensure native background foreground service stays active while on duty, and strictly OFF after punch-out
   useEffect(() => {
@@ -814,7 +892,42 @@ export default function MobilePunchWidget({
   };
 
   // ==========================================================
-  // ACTION 2: REAL-TIME PUNCH OUT WITH MANDATORY DAILY WORK REPORT
+  // ACTION 1B: BREAK / LUNCH & RESUME DUTY
+  // ==========================================================
+  const handleStartBreak = async (reason = breakReason) => {
+    setError(null);
+    setSuccessMsg(null);
+    const targetId = activeEmployee?.employeeId || activeEmployee?.id;
+    if (!targetId) return;
+    setBreakLoading(true);
+    try {
+      await startBreak(targetId, reason || 'Lunch / Break');
+      setSuccessMsg(`☕ Break started (${reason || 'Lunch / Break'}). Duty timer paused.`);
+    } catch (err) {
+      setError(err.message || 'Unable to start break.');
+    } finally {
+      setBreakLoading(false);
+    }
+  };
+
+  const handleResumeDuty = async () => {
+    setError(null);
+    setSuccessMsg(null);
+    const targetId = activeEmployee?.employeeId || activeEmployee?.id;
+    if (!targetId) return;
+    setBreakLoading(true);
+    try {
+      const rec = await resumeDuty(targetId);
+      setSuccessMsg(`▶ Duty resumed! Total break deducted: ${rec?.totalBreakMinutes || 0} mins.`);
+    } catch (err) {
+      setError(err.message || 'Unable to resume duty.');
+    } finally {
+      setBreakLoading(false);
+    }
+  };
+
+  // ==========================================================
+  // ACTION 2: REAL-TIME PUNCH OUT WITH MANDATORY DUTY COMPLETION REPORT
   // ==========================================================
   const handlePunchOutClick = () => {
     setError(null);
@@ -829,17 +942,22 @@ export default function MobilePunchWidget({
       return;
     }
 
-    // Ensure report fields start completely clean without autofilled dummy numbers
-    setDailyReportData((prev) => ({
-      ...prev,
-      workDescription: prev.workDescription || '',
-      vehicleNo: prev.vehicleNo || user?.assignedMixer || '',
-      tripsCount: prev.tripsCount || '',
-      deliveredM3: prev.deliveredM3 || '',
+    const netHoursComputed = Math.max(0, Number((elapsedDutySeconds / 3600).toFixed(2)));
+    // Reset report fields cleanly per employee without carrying stale text across staff switches
+    setDailyReportData({
+      workDescription: '',
+      equipmentStatus: 'Normal / All Clear',
+      pendingNotes: '',
+      hoursWorked: netHoursComputed,
+      vehicleNo: activeEmployee?.assignedMixer || user?.assignedMixer || '',
+      tripsCount: '',
+      deliveredM3: '',
+      attachmentUrl: '',
+      attachmentName: '',
       remarks: '',
-    }));
+    });
 
-    // Open mandatory Daily Work Report modal before concluding shift
+    // Open mandatory Duty Completion Report modal before concluding shift
     setShowWorkReportModal(true);
   };
 
@@ -847,15 +965,58 @@ export default function MobilePunchWidget({
     if (e) e.preventDefault();
     setWorkReportError(null);
 
-    // Validate that daily work report description is provided
-    if (!dailyReportData.workDescription.trim()) {
-      setWorkReportError('Daily work description is required before concluding your shift.');
+    // Validate mandatory Duty Completion Report details
+    const descTrimmed = (dailyReportData.workDescription || '').trim();
+    if (descTrimmed.length < 5) {
+      setWorkReportError('Please enter detailed tasks completed / work summary (at least 5 characters) before punching out.');
       return;
+    }
+    if (!dailyReportData.equipmentStatus) {
+      setWorkReportError('Please select Site / Plant / Equipment condition status.');
+      return;
+    }
+    if (dailyReportData.equipmentStatus === 'Issue / Maintenance Needed' && !dailyReportData.attachmentUrl && !(dailyReportData.pendingNotes || '').trim()) {
+      setWorkReportError('Please upload a supporting photo/document OR enter issue details in Pending / Handover Notes.');
+      return;
+    }
+    if (isDriver) {
+      if (!(dailyReportData.vehicleNo || '').trim()) {
+        setWorkReportError('Mixer / Vehicle No. is required for driver duty completion report.');
+        return;
+      }
+      if (dailyReportData.tripsCount === '' || Number(dailyReportData.tripsCount) < 0) {
+        setWorkReportError('Please enter trips completed count.');
+        return;
+      }
     }
 
     setLoading(true);
+    let checkoutSucceeded = false;
+    const rawTargetId = activeEmployee.employeeId || activeEmployee.id;
+    const canonicalId = resolveCanonicalEmployeeId(rawTargetId);
+
     try {
-      const targetId = resolveCanonicalEmployeeId(activeEmployee.employeeId || activeEmployee.id);
+      const targetId = canonicalId;
+      const netHours = Math.max(0, Number((elapsedDutySeconds / 3600).toFixed(2)));
+      const breakMinsTotal = Number((totalBreakSecondsLive / 60).toFixed(1));
+      const fullSummary = isDriver
+        ? `Mixer ${dailyReportData.vehicleNo}: ${dailyReportData.tripsCount || 0} trips, ${dailyReportData.deliveredM3 || 0} m³ delivered. ${descTrimmed}`
+        : descTrimmed;
+
+      const structuredDutyReport = {
+        workDescription: fullSummary,
+        tasksCompleted: descTrimmed,
+        equipmentStatus: dailyReportData.equipmentStatus,
+        pendingNotes: (dailyReportData.pendingNotes || '').trim(),
+        vehicleNo: isDriver ? dailyReportData.vehicleNo.trim() : null,
+        tripsCount: isDriver ? Number(dailyReportData.tripsCount || 0) : null,
+        deliveredM3: isDriver ? Number(dailyReportData.deliveredM3 || 0) : null,
+        attachmentUrl: dailyReportData.attachmentUrl || null,
+        attachmentName: dailyReportData.attachmentName || null,
+        netWorkingHours: netHours,
+        breakMinutes: breakMinsTotal,
+        submittedAt: new Date().toISOString(),
+      };
 
       // 1. Submit Daily Work Report (Safe 1.5s timeout race)
       if (submitDailyWork) {
@@ -863,16 +1024,20 @@ export default function MobilePunchWidget({
           await Promise.race([
             submitDailyWork({
               employeeId: targetId,
-              date: todayStr,
+              date: userTodayRecord?.date || todayStr,
               workType: isDriver ? 'Transit Mixer Concrete Delivery' : (activeEmployee.role || 'Plant Operations'),
-              hoursWorked: Number(dailyReportData.hoursWorked) || 8.5,
-              workDescription: isDriver
-                ? `Mixer ${dailyReportData.vehicleNo}: ${dailyReportData.tripsCount} trips, ${dailyReportData.deliveredM3} m³ delivered. ${dailyReportData.workDescription}`
-                : dailyReportData.workDescription,
-              vehicleNo: isDriver ? dailyReportData.vehicleNo : null,
-              tripsCount: isDriver ? Number(dailyReportData.tripsCount) : null,
-              deliveredM3: isDriver ? Number(dailyReportData.deliveredM3) : null,
-              remarks: dailyReportData.remarks || dailyReportData.workDescription,
+              hoursWorked: netHours,
+              workDescription: fullSummary,
+              tasksCompleted: descTrimmed,
+              pendingNotes: structuredDutyReport.pendingNotes,
+              equipmentStatus: structuredDutyReport.equipmentStatus,
+              attachmentUrl: structuredDutyReport.attachmentUrl,
+              attachmentName: structuredDutyReport.attachmentName,
+              breakMinutes: breakMinsTotal,
+              vehicleNo: structuredDutyReport.vehicleNo,
+              tripsCount: structuredDutyReport.tripsCount,
+              deliveredM3: structuredDutyReport.deliveredM3,
+              remarks: dailyReportData.remarks || structuredDutyReport.pendingNotes || fullSummary,
               status: 'Submitted',
             }),
             new Promise((res) => setTimeout(res, 1500))
@@ -911,12 +1076,9 @@ export default function MobilePunchWidget({
         landmarkName: exitLandmark,
       } : null;
 
-      if (exitGps && exitGps.lat) {
+      if (exitGps && exitGps.lat && (!exitGps.accuracy || exitGps.accuracy <= 45)) {
         recordEmployeeBreadcrumb(targetId, Number(exitGps.lat), Number(exitGps.lng), `Punch-Out: ${exitLandmark}`);
       }
-
-      const rawTargetId = activeEmployee.employeeId || activeEmployee.id;
-      const canonicalId = resolveCanonicalEmployeeId(rawTargetId);
 
       // Fetch all high-resolution route points collected locally on the mobile phone during the shift (max 3.5s)
       let localPoints = [];
@@ -937,31 +1099,27 @@ export default function MobilePunchWidget({
 
       const rec = await Promise.race([
         checkOut(targetId, {
+          attendanceId: userTodayRecord?.id,
+          date: userTodayRecord?.date,
           exitGpsLocation: exitGpsData,
           rawTrailPoints: localPoints,
+          dutyReport: structuredDutyReport,
           remarks: isDriver
             ? `Mixer ${dailyReportData.vehicleNo} | ${dailyReportData.tripsCount} Trips (${dailyReportData.deliveredM3} m³)`
-            : dailyReportData.workDescription,
+            : descTrimmed,
         }),
         new Promise((_, reject) => setTimeout(() => reject(new Error('Checkout operation timed out')), 6000))
       ]);
 
-      // Clear consumed native route buffer after checkout has committed the full route trail, then stop service
-      try {
-        nativeTracking.clearLocalTrail(canonicalId);
-        if (rawTargetId && rawTargetId !== canonicalId) {
-          nativeTracking.clearLocalTrail(rawTargetId);
-        }
-        nativeTracking.stopForegroundTracking();
-      } catch (_) {}
-
+      checkoutSucceeded = true;
       setShowWorkReportModal(false);
       const outTimeDisplay = rec?.punchOut ? formatToIndian12Hr(rec.punchOut) : 'Now';
-      setSuccessMsg(`Punch Out successful at ${outTimeDisplay}! Duty logged: ${rec?.workingHours || 8} hours.`);
+      setSuccessMsg(`Punch Out successful at ${outTimeDisplay}! Net Duty: ${rec?.workingHours ?? 0} hrs${rec?.totalBreakMinutes ? ` (${rec.totalBreakMinutes}m break deducted)` : ''}.`);
       if (onPunched) onPunched();
     } catch (err) {
       console.error('Punch out error:', err);
       if (err.message && (err.message.includes('already been concluded') || err.message.includes('already concluded'))) {
+        checkoutSucceeded = true;
         setShowWorkReportModal(false);
         setSuccessMsg('Shift for today has already been concluded.');
         if (onPunched) onPunched();
@@ -969,17 +1127,31 @@ export default function MobilePunchWidget({
         setWorkReportError(err.message || 'Unable to complete Punch Out. Please try again.');
       }
     } finally {
+      if (checkoutSucceeded) {
+        try {
+          nativeTracking.clearLocalTrail(canonicalId);
+          if (rawTargetId && rawTargetId !== canonicalId) {
+            nativeTracking.clearLocalTrail(rawTargetId);
+          }
+        } catch (_) {}
+        try {
+          nativeTracking.stopForegroundTracking();
+        } catch (_) {}
+      }
       setLoading(false);
     }
   };
 
-  // Live dynamic timer values for post-punch duty screen
+  // Live dynamic timer values for post-punch duty screen (Net Working Time)
   const timerHours = Math.floor(elapsedDutySeconds / 3600);
   const timerMinutes = Math.floor((elapsedDutySeconds % 3600) / 60);
   const timerSeconds = elapsedDutySeconds % 60;
   const formattedDutyTimer = `${String(timerHours).padStart(2, '0')} : ${String(timerMinutes).padStart(2, '0')} : ${String(timerSeconds).padStart(2, '0')}`;
-  const elapsedDutyHoursDecimal = (elapsedDutySeconds / 3600).toFixed(1);
+  const elapsedDutyHoursDecimal = (elapsedDutySeconds / 3600).toFixed(2);
   const shiftProgressPercentage = Math.min(100, Math.round((elapsedDutySeconds / (9 * 3600)) * 100));
+  const isNineHoursElapsed = hasPunchedIn && !hasPunchedOut && grossElapsedSeconds >= 9 * 3600;
+  const totalBreakMinutesDisplay = Number((totalBreakSecondsLive / 60).toFixed(1));
+  const activeBreakFormatted = `${String(Math.floor(activeBreakSeconds / 60)).padStart(2, '0')}:${String(activeBreakSeconds % 60).padStart(2, '0')}`;
 
   const currentLiveFix = nativeTracking.getLatestNativeFix() || gpsCoords;
   const liveLocationDisplay = useMemo(() => {
@@ -1182,16 +1354,44 @@ export default function MobilePunchWidget({
                   <div className="absolute -bottom-10 -left-10 w-28 h-28 bg-cyan-500/10 rounded-full blur-2xl pointer-events-none" />
 
                   {/* Pulsing Status Pill */}
-                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px] font-bold tracking-wide uppercase shadow-xs mb-4">
-                    <span className="relative flex h-2 w-2">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                      <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                    </span>
-                    <span>On Duty • Shift in Progress</span>
-                  </div>
+                  {isOnBreak ? (
+                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[11px] font-bold tracking-wide uppercase shadow-xs mb-3">
+                      <Coffee className="w-3.5 h-3.5 text-amber-400 animate-pulse" />
+                      <span>On Break ({userTodayRecord?.breaks?.[userTodayRecord.breaks.length - 1]?.reason || 'Lunch / Break'}) • {activeBreakFormatted}</span>
+                    </div>
+                  ) : (
+                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px] font-bold tracking-wide uppercase shadow-xs mb-3">
+                      <span className="relative flex h-2 w-2">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                      </span>
+                      <span>On Duty • Shift in Progress</span>
+                    </div>
+                  )}
 
-                  {/* High-Tech Digital Timer Display */}
-                  <div className="flex flex-col items-center justify-center mb-4">
+                  {/* 9-Hour Missed Punch-Out In-App Reminder Banner */}
+                  {isNineHoursElapsed && (
+                    <div className="w-full mb-3 p-3 rounded-2xl bg-amber-500/15 border border-amber-400/50 text-left space-y-2">
+                      <div className="flex items-start gap-2">
+                        <Bell className="w-4 h-4 text-amber-300 shrink-0 mt-0.5 animate-bounce" />
+                        <div className="text-[11px] leading-snug">
+                          <span className="font-bold text-amber-200 block">⏰ 9 Hours Completed — Punch-Out Reminder</span>
+                          <span className="text-amber-100/80">Your 9-hour duty window has elapsed. Please submit your Duty Completion Report and Punch Out.</span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handlePunchOutClick}
+                        className="w-full py-1.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>Complete Report & Punch Out Now</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {/* High-Tech Digital Timer Display (Net Active Working Hours) */}
+                  <div className="flex flex-col items-center justify-center mb-3">
                     <div className="text-4xl sm:text-5xl font-black tracking-wider text-transparent bg-clip-text bg-gradient-to-r from-white via-slate-100 to-emerald-300 font-mono drop-shadow-md">
                       {formattedDutyTimer}
                     </div>
@@ -1200,17 +1400,24 @@ export default function MobilePunchWidget({
                       <span>Minutes</span>
                       <span>Seconds</span>
                     </div>
+                    {totalBreakMinutesDisplay > 0 && (
+                      <div className="mt-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-[10px] font-semibold text-amber-300">
+                        ☕ Break Deducted: {totalBreakMinutesDisplay} mins ({breaksList.length} {breaksList.length === 1 ? 'break' : 'breaks'})
+                      </div>
+                    )}
                   </div>
 
                   {/* Shift Progress Bar (9 Hours Shift) */}
                   <div className="w-full space-y-1.5 mb-4 px-1">
                     <div className="flex justify-between items-center text-xs font-semibold">
-                      <span className="text-slate-400">Shift Target (9h)</span>
+                      <span className="text-slate-400">Net Working Target (9h)</span>
                       <span className="text-emerald-400 font-mono">{elapsedDutyHoursDecimal}h / 9.0h ({shiftProgressPercentage}%)</span>
                     </div>
                     <div className="h-2 w-full bg-slate-800/90 rounded-full overflow-hidden p-0.5 border border-slate-700/50">
                       <div
-                        className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 rounded-full transition-all duration-500 shadow-sm"
+                        className={`h-full rounded-full transition-all duration-500 shadow-sm ${
+                          isOnBreak ? 'bg-gradient-to-r from-amber-500 to-orange-400' : 'bg-gradient-to-r from-emerald-500 to-teal-400'
+                        }`}
                         style={{ width: `${Math.max(2, shiftProgressPercentage)}%` }}
                       />
                     </div>
@@ -1256,19 +1463,25 @@ export default function MobilePunchWidget({
                   <div className="w-14 h-14 rounded-full bg-emerald-950/80 border border-emerald-500/50 flex items-center justify-center mx-auto shadow-inner">
                     <CheckCircle2 className="w-7 h-7 text-emerald-400" />
                   </div>
-                  <h3 className="text-base font-bold text-white">Shift Concluded</h3>
-                  <p className="text-xs text-slate-400">
-                    Logged: {userTodayRecord?.workingHours || 9} hrs on duty
+                  <h3 className="text-base font-bold text-white">Duty Completed</h3>
+                  <p className="text-xs text-slate-300 font-medium">
+                    Net Working: <span className="font-mono font-bold text-emerald-400">{userTodayRecord?.workingHours ?? 0} hrs</span>
+                    {Number(userTodayRecord?.totalBreakMinutes || 0) > 0 ? ` • Break: ${userTodayRecord.totalBreakMinutes}m` : ''}
                     {userTodayRecord?.totalDistanceKm ? ` • ${userTodayRecord.totalDistanceKm} km traveled` : ''}
                   </p>
-                  <div className="p-3 rounded-xl bg-slate-800/40 border border-slate-700 text-xs text-slate-300">
-                    <p className="font-medium text-emerald-300">Biometrics & daily report verified.</p>
+                  <div className="p-3 rounded-xl bg-slate-800/40 border border-slate-700 text-xs text-slate-300 space-y-1">
+                    <p className="font-medium text-emerald-300">Biometrics & Duty Completion Report verified.</p>
+                    {userTodayRecord?.punchOut && (
+                      <p className="text-[11px] text-slate-400 font-mono">
+                        In: {formatToIndian12Hr(userTodayRecord.punchIn)} → Out: {formatToIndian12Hr(userTodayRecord.punchOut)}
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>
             )}
 
-            {/* Bottom Action Button (matches Image 2 exact big button style) */}
+            {/* Bottom Action Buttons (matches Image 2 exact big button style + Break/Resume) */}
             <div className="w-full pt-4 pb-2">
               {nativeTracking.isNativeApp() && !isTrackingPreflightComplete(trackingPerms) && (
                 <div className="mb-3 p-3.5 rounded-2xl bg-gradient-to-br from-amber-500/15 to-purple-500/10 border border-amber-500/30 text-white space-y-2">
@@ -1322,16 +1535,52 @@ export default function MobilePunchWidget({
                   <span>{loading ? 'Verifying & Clocking In...' : 'Punch In'}</span>
                 </button>
               ) : !hasPunchedOut ? (
-                /* State 2: Punch Out Button (matches Image 2 exact RED button) */
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={handlePunchOutClick}
-                  className="w-full py-4 px-6 rounded-2xl bg-[#ea3838] hover:bg-[#d82a2a] active:scale-[0.98] text-white font-bold text-base sm:text-lg shadow-lg shadow-red-900/50 flex items-center justify-center gap-2.5 transition-all cursor-pointer"
-                >
-                  <span>{loading ? 'Processing...' : 'Punch Out'}</span>
-                  <LogOut className="w-5 h-5" />
-                </button>
+                /* State 2: Break/Resume + Punch Out Buttons */
+                <div className="space-y-2.5">
+                  {!isOnBreak ? (
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={breakReason}
+                        onChange={(e) => setBreakReason(e.target.value)}
+                        aria-label="Break type"
+                        className="px-2.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-200 text-xs font-semibold focus:outline-none focus:border-amber-400 cursor-pointer"
+                      >
+                        <option value="Lunch Break">Lunch</option>
+                        <option value="Tea / Short Break">Tea Break</option>
+                        <option value="Personal Break">Personal</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={breakLoading || loading}
+                        onClick={() => handleStartBreak(breakReason)}
+                        className="flex-1 py-2.5 px-4 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.98]"
+                      >
+                        <Coffee className="w-4 h-4" />
+                        <span>{breakLoading ? 'Starting Break...' : 'Take Break / Lunch'}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={breakLoading || loading}
+                      onClick={handleResumeDuty}
+                      className="w-full py-3 px-5 rounded-2xl bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 font-black text-sm shadow-lg shadow-amber-900/30 flex items-center justify-center gap-2 transition-all cursor-pointer"
+                    >
+                      <Play className="w-4 h-4 fill-current" />
+                      <span>{breakLoading ? 'Resuming...' : `Resume Duty (${activeBreakFormatted} on break)`}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={handlePunchOutClick}
+                    className="w-full py-4 px-6 rounded-2xl bg-[#ea3838] hover:bg-[#d82a2a] active:scale-[0.98] text-white font-bold text-base sm:text-lg shadow-lg shadow-red-900/50 flex items-center justify-center gap-2.5 transition-all cursor-pointer"
+                  >
+                    <span>{loading ? 'Processing...' : 'Punch Out'}</span>
+                    <LogOut className="w-5 h-5" />
+                  </button>
+                </div>
               ) : (
                 /* State 3: Completed */
                 <div className="w-full py-3.5 px-4 rounded-2xl bg-slate-900 border border-slate-700 text-center space-y-1">
@@ -1507,22 +1756,22 @@ export default function MobilePunchWidget({
       </div>
 
       {/* ==========================================================
-          MANDATORY DAILY WORK REPORT MODAL (Before Punch Out)
+          MANDATORY DUTY COMPLETION REPORT MODAL (Before Punch Out)
           ========================================================== */}
       {showWorkReportModal && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs animate-fade-in">
-          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden text-slate-900">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto text-slate-900">
             
             {/* Modal Header */}
-            <div className="p-4 sm:p-5 bg-gradient-to-r from-red-600 to-rose-700 text-white flex items-center justify-between">
+            <div className="p-4 sm:p-5 bg-gradient-to-r from-red-600 to-rose-700 text-white flex items-center justify-between sticky top-0 z-10">
               <div className="flex items-center gap-2.5">
                 <div className="w-10 h-10 rounded-xl bg-white/20 text-white flex items-center justify-center font-bold">
                   <FileText className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-base">Daily Work Report</h3>
+                  <h3 className="font-bold text-base">Duty Completion Report</h3>
                   <p className="text-xs text-white/80">
-                    Mandatory shift summary before punch out for {activeEmployee.name}
+                    Mandatory report required before Punch Out • {activeEmployee.name}
                   </p>
                 </div>
               </div>
@@ -1545,10 +1794,33 @@ export default function MobilePunchWidget({
                 </div>
               )}
 
-              {/* Work Description Field (Required) */}
+              {/* Live Shift & Break Summary Strip */}
+              <div className="grid grid-cols-3 gap-2 p-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-center">
+                <div>
+                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Punch In</span>
+                  <span className="text-xs font-mono font-bold text-slate-900">{formatToIndian12Hr(userTodayRecord?.punchIn) || '--'}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Break Time</span>
+                  <span className="text-xs font-mono font-bold text-amber-700">{totalBreakMinutesDisplay}m</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Net Working</span>
+                  <span className="text-xs font-mono font-bold text-emerald-700">{elapsedDutyHoursDecimal} hrs</span>
+                </div>
+              </div>
+
+              {isOnBreak && (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 font-semibold flex items-center gap-2">
+                  <Coffee className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>You are currently on break. Confirming Punch Out will automatically end the break and deduct it from net working hours.</span>
+                </div>
+              )}
+
+              {/* Tasks Completed / Work Description Field (Required) */}
               <div>
                 <label className="block text-xs font-bold text-slate-800 mb-1">
-                  Today's Work Summary <span className="text-red-600">*</span>
+                  Tasks Completed & Duty Summary <span className="text-red-600">*</span>
                 </label>
                 <textarea
                   rows={3}
@@ -1583,13 +1855,44 @@ export default function MobilePunchWidget({
                 </div>
               </div>
 
+              {/* Site / Equipment Status & Handover Notes */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Site / Equipment Condition <span className="text-red-600">*</span>
+                  </label>
+                  <select
+                    value={dailyReportData.equipmentStatus}
+                    onChange={(e) => setDailyReportData({ ...dailyReportData, equipmentStatus: e.target.value })}
+                    className="w-full text-xs p-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-red-500"
+                  >
+                    <option value="Normal / All Clear">Normal / All Clear</option>
+                    <option value="Routine Check Completed">Routine Check Completed</option>
+                    <option value="Issue / Maintenance Needed">Issue / Maintenance Needed</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Pending / Handover Notes {dailyReportData.equipmentStatus === 'Issue / Maintenance Needed' ? <span className="text-red-600">*</span> : '(Optional)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={dailyReportData.pendingNotes}
+                    onChange={(e) => setDailyReportData({ ...dailyReportData, pendingNotes: e.target.value })}
+                    placeholder="e.g. Next shift handover or pending tasks..."
+                    className="w-full text-xs p-2.5 rounded-xl border border-slate-300 bg-slate-50 text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-500"
+                  />
+                </div>
+              </div>
+
               {/* Driver Specific Fields */}
               {isDriver && (
                 <div className="grid grid-cols-3 gap-2.5 p-3 rounded-2xl bg-amber-50/80 border border-amber-200">
                   <div>
-                    <label className="text-[10px] font-bold text-slate-700 block mb-0.5">Mixer No.</label>
+                    <label className="text-[10px] font-bold text-slate-700 block mb-0.5">Mixer No. *</label>
                     <input
                       type="text"
+                      required
                       placeholder="e.g. MH-10-CR-1212"
                       value={dailyReportData.vehicleNo}
                       onChange={(e) => setDailyReportData({ ...dailyReportData, vehicleNo: e.target.value })}
@@ -1597,9 +1900,10 @@ export default function MobilePunchWidget({
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] font-bold text-slate-700 block mb-0.5">Trips</label>
+                    <label className="text-[10px] font-bold text-slate-700 block mb-0.5">Trips *</label>
                     <input
                       type="number"
+                      required
                       min={0}
                       max={30}
                       placeholder="0"
@@ -1623,23 +1927,44 @@ export default function MobilePunchWidget({
                 </div>
               )}
 
-              {/* Hours Worked */}
-              <div>
-                <label className="block text-xs font-bold text-slate-800 mb-1">
-                  Total Shift Hours Logged
-                </label>
-                <div className="flex items-center gap-2">
+              {/* Optional / Conditional Photo or Document Upload */}
+              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <Paperclip className="w-3.5 h-3.5 text-slate-500" />
+                    <span>
+                      Supporting Photo / Document
+                      {dailyReportData.equipmentStatus === 'Issue / Maintenance Needed' ? ' (Recommended / Conditional)' : ' (Optional)'}
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => reportFileInputRef.current?.click()}
+                    className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-[11px] font-bold text-slate-700 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>{dailyReportData.attachmentName ? 'Replace File' : 'Upload File'}</span>
+                  </button>
                   <input
-                    type="number"
-                    step={0.5}
-                    min={1}
-                    max={24}
-                    value={dailyReportData.hoursWorked}
-                    onChange={(e) => setDailyReportData({ ...dailyReportData, hoursWorked: e.target.value })}
-                    className="w-28 text-xs p-2.5 rounded-xl border border-slate-300 font-bold font-mono text-slate-900 bg-white"
+                    ref={reportFileInputRef}
+                    type="file"
+                    accept="image/*,.pdf"
+                    onChange={handleReportAttachmentChange}
+                    className="hidden"
                   />
-                  <span className="text-xs text-slate-500 font-medium">hours of duty today</span>
                 </div>
+                {dailyReportData.attachmentName && (
+                  <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 font-semibold">
+                    <span className="truncate">✓ Attached: {dailyReportData.attachmentName}</span>
+                    <button
+                      type="button"
+                      onClick={() => setDailyReportData((prev) => ({ ...prev, attachmentUrl: '', attachmentName: '' }))}
+                      className="text-rose-600 hover:text-rose-800 font-bold ml-2 cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Action Buttons */}

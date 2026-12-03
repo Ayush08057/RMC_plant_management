@@ -3,10 +3,10 @@
  * Tracks exact visited waypoints, route paths, timestamps, and locations traveled
  */
 
-import { calculateDistanceMeters, resolveSangliLandmark } from '../utils/sangliGeofence';
-import { filterGeographicOutliers, filterGpsSpikes, cleanRawRoutePipeline } from '../utils/routeCleanUtils';
-import { getLocalIstDateStr } from '../utils/shiftUtils';
-import { subscribeCloudStore, pushCloudStore } from './cloudSyncService';
+import { calculateDistanceMeters, resolveSangliLandmark } from '../utils/sangliGeofence.js';
+import { filterGeographicOutliers, cleanRawRoutePipeline } from '../utils/routeCleanUtils.js';
+import { getLocalIstDateStr } from '../utils/shiftUtils.js';
+import { subscribeCloudStore, pushCloudStore } from './cloudSyncService.js';
 
 export const ROUTE_HISTORY_STORAGE_KEY = 'rmc_employee_route_history_v2';
 
@@ -126,10 +126,23 @@ export function getEmployeeRouteDetails(employee, liveGps = null) {
   // 1. If employee has recorded routeTrail in attendance record
   const attTrail = employee.routeTrail || employee.record?.routeTrail || [];
   const shiftDate = employee.record?.date || employee.date || getLocalIstDateStr();
+  const rawResetAt = employee.routeResetAt || employee.record?.routeResetAt || null;
+  const resetAtMs = typeof rawResetAt === 'number'
+    ? rawResetAt
+    : (rawResetAt ? Date.parse(rawResetAt) : 0);
+  const isAfterReset = (pt) => {
+    if (!Number.isFinite(resetAtMs) || resetAtMs <= 0) return true;
+    const isPunchIn = pt && (pt.category === 'Punch-In Location' || pt.category === 'Punch In' || pt.status === 'Punch-In Station');
+    if (isPunchIn) return true;
+    const ptMs = typeof pt?.ts === 'number' && pt.ts > 0 ? pt.ts : (pt?.timestamp ? Date.parse(pt.timestamp) : 0);
+    if (!Number.isFinite(ptMs) || ptMs <= 0) return true;
+    return ptMs > resetAtMs;
+  };
+
   if (Array.isArray(attTrail) && attTrail.length > 0) {
-    stops = attTrail.map((s, idx) => ({ ...s, stopNo: idx + 1 }));
+    stops = attTrail.filter(isAfterReset).map((s, idx) => ({ ...s, stopNo: idx + 1 }));
   } else if (allHistories[empId] && Array.isArray(allHistories[empId]) && allHistories[empId].length > 0) {
-    stops = allHistories[empId].filter((s) => !s?.date || s.date === shiftDate);
+    stops = allHistories[empId].filter((s) => (!s?.date || s.date === shiftDate) && isAfterReset(s));
   }
 
   // 2. Identify punch-in coordinates
@@ -172,6 +185,7 @@ export function getEmployeeRouteDetails(employee, liveGps = null) {
       stops[0] = {
         ...stops[0],
         title: resolvedTitle.startsWith('Punch-In') ? resolvedTitle : `Punch-In: ${resolvedTitle}`,
+        category: stops[0].category || 'Punch-In Location',
         address: resolvedAddress,
         lat: pLat,
         lng: pLng,
@@ -284,21 +298,16 @@ export function getEmployeeRouteDetails(employee, liveGps = null) {
     };
   }
 
-  // 4. Filter geographic outliers, GPS spikes, and indoor stationary drift (anti-spider cleaning)
-  let wasCollapsedStationary = false;
+  // 4. Run full anti-spider, GPS spike filter, and stationary building dwell collapse pipeline
   if (stops.length > 1) {
-    const beforeCount = stops.length;
-    stops = cleanRawRoutePipeline(stops);
-    if (beforeCount >= 2 && stops.length <= 1) {
-      wasCollapsedStationary = true;
-    }
+    stops = cleanRawRoutePipeline(stops, { outlierMeters: 40000 });
   }
 
   // 5. Calculate accurate cumulative kilometer distances across all cleaned stops
   let cumulativeDist = 0.0;
   for (let i = 0; i < stops.length; i++) {
     stops[i].stopNo = i + 1;
-    if (i === 0 || wasCollapsedStationary) {
+    if (i === 0) {
       stops[i].distanceKm = 0.0;
       stops[i].legKm = 0.0;
     } else {
@@ -311,19 +320,22 @@ export function getEmployeeRouteDetails(employee, liveGps = null) {
     }
   }
 
-  const polylineCoords = (!wasCollapsedStationary && stops.length >= 2)
-    ? stops.map((s) => [Number(s.lat), Number(s.lng)])
-    : [];
-  const recordedDistance = Number(employee.totalDistanceKm || employee.record?.totalDistanceKm);
+  // If stationary points collapsed to <= 2 building endpoints within 65m (never left building radius), treat as 0.0 km
+  if (stops.length === 2) {
+    const spanMeters = calculateDistanceMeters(stops[0].lat, stops[0].lng, stops[1].lat, stops[1].lng);
+    if (spanMeters <= 65) {
+      cumulativeDist = 0.0;
+      stops[1].legKm = 0.0;
+      stops[1].distanceKm = 0.0;
+    }
+  }
+
+  const polylineCoords = stops.length >= 2 ? stops.map((s) => [Number(s.lat), Number(s.lng)]) : [];
   const cleanCumulativeKm = Number(cumulativeDist.toFixed(1));
-  // Prefer geometrically cleaned route distance when stops >= 2; force 0.0 when stationary inside one building
-  const isRecordedPlausible = !wasCollapsedStationary && !isNaN(recordedDistance) && recordedDistance > 0 && recordedDistance <= 350 &&
-    (cleanCumulativeKm <= 0 || recordedDistance <= cleanCumulativeKm * 2.5 + 20);
-  const totalDistanceKm = wasCollapsedStationary
+  // Never fall back to stale raw recordedDistance when stationary points collapse to <= 1 stop or cleanCumulativeKm === 0
+  const totalDistanceKm = (stops.length <= 1 || cleanCumulativeKm === 0)
     ? 0.0
-    : (stops.length >= 2
-      ? cleanCumulativeKm
-      : (isRecordedPlausible ? Number(recordedDistance.toFixed(1)) : cleanCumulativeKm));
+    : cleanCumulativeKm;
   const visitedStopsCount = stops.filter((s) => s.status !== 'Current Stop' && s.status !== 'Current Location').length;
 
   return {
@@ -412,7 +424,7 @@ export function addEmployeeVisitedStop(empId, stopData) {
   const prevKm = last ? (last.distanceKm || 0) : 0;
   const addKm = (last && lat && lng)
     ? Number((calculateDistanceMeters(last.lat, last.lng, lat, lng) / 1000).toFixed(1))
-    : 3.5;
+    : 0.0;
 
   const newStop = {
     stopNo: existing.length + 1,
@@ -435,14 +447,37 @@ export function addEmployeeVisitedStop(empId, stopData) {
 }
 
 /**
- * Removes a visited location for an employee
+ * Removes a visited location for an employee (matches by stopNo, timestamp, or coordinates)
  */
-export function removeEmployeeVisitedStop(empId, stopNo) {
-  if (!empId || !stopNo) return;
+export function removeEmployeeVisitedStop(empId, stopNoOrObj) {
+  if (!empId || !stopNoOrObj) return;
   const key = empId.toUpperCase();
   const allHistories = getAllRouteHistories();
   if (allHistories[key]) {
-    allHistories[key] = allHistories[key].filter((s) => s.stopNo !== stopNo);
+    const targetStopNo = typeof stopNoOrObj === 'object' ? stopNoOrObj.stopNo : stopNoOrObj;
+    const targetLat = typeof stopNoOrObj === 'object' ? Number(stopNoOrObj.lat) : NaN;
+    const targetLng = typeof stopNoOrObj === 'object' ? Number(stopNoOrObj.lng) : NaN;
+    const targetTs = typeof stopNoOrObj === 'object' ? (stopNoOrObj.ts || stopNoOrObj.timestamp || null) : null;
+    const hasIdentityFields = Boolean(
+      typeof stopNoOrObj === 'object' &&
+      (targetTs || (Number.isFinite(targetLat) && Number.isFinite(targetLng)))
+    );
+
+    allHistories[key] = allHistories[key]
+      .filter((s) => {
+        if (!s) return false;
+        if (hasIdentityFields) {
+          if (targetTs && (s.ts === targetTs || s.timestamp === targetTs)) return false;
+          if (Number.isFinite(targetLat) && Number.isFinite(targetLng) && s.lat != null && s.lng != null) {
+            const d = calculateDistanceMeters(targetLat, targetLng, Number(s.lat), Number(s.lng));
+            if (d <= 25 && (!stopNoOrObj.title || s.title === stopNoOrObj.title)) return false;
+          }
+          return true;
+        }
+        if (targetStopNo != null && s.stopNo === targetStopNo) return false;
+        return true;
+      })
+      .map((s, idx) => ({ ...s, stopNo: idx + 1 }));
     saveAllRouteHistories(allHistories, true);
   }
 }

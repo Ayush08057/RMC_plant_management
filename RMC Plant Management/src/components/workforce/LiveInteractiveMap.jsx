@@ -22,12 +22,10 @@ import {
   ShieldCheck,
   AlertCircle,
   X,
-  User,
-  GitCommit
+  User
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { isAdminPerson } from '../../data/mockUsers';
-import { fetchRoadSnappedRoute, snapCoordinateToRoad } from '../../services/roadSnapService';
 
 // Sangli Plant HQ anchor
 const SANGLI_PLANT_HQ = { lat: 16.8450, lng: 74.6200, name: 'SM Concrete Plant HQ, Tanang' };
@@ -228,12 +226,10 @@ export default function LiveInteractiveMap({
   const [showKeyModal, setShowKeyModal] = useState(false);
   const [inputApiKey, setInputApiKey] = useState(leafletApiKey);
   const [keySavedToast, setKeySavedToast] = useState(false);
-  // Default false so true hardware GPS path renders cleanly without artificial OSRM street loops
-  const [roadSnapEnabled, setRoadSnapEnabled] = useState(false);
-  const lastFetchedStopsKeyRef = useRef('');
-  const requestSeqRef = useRef(0);
-  const [snappedRouteState, setSnappedRouteState] = useState(null);
-  const [snappedLiveGps, setSnappedLiveGps] = useState(null);
+  // Permanently false so true hardware GPS path renders cleanly without artificial OSRM street loops
+  const roadSnapEnabled = false;
+  const snappedRouteState = null;
+  const snappedLiveGps = null;
   const hasFittedRef = useRef(false);
 
   // Validate active target (strictly non-admin)
@@ -458,90 +454,7 @@ export default function LiveInteractiveMap({
     return () => timers.forEach(clearTimeout);
   }, [isFullWidth, isFullscreen]);
 
-  // Asynchronously resolve road-snapped geometry along real roads for BOTH live tracking and concluded shifts
-  useEffect(() => {
-    let isCancelled = false;
-
-    // Collect all real points for the current employee's shift to resolve exact road geometry
-    const pointsToSnap = [];
-    if (hasPunchIn) {
-      pointsToSnap.push({ lat: punchInLat, lng: punchInLng });
-    }
-    (stops || []).forEach((s) => {
-      const sLat = Number(s?.lat);
-      const sLng = Number(s?.lng);
-      if (Number.isFinite(sLat) && Number.isFinite(sLng) && sLat !== 0 && sLng !== 0) {
-        const prev = pointsToSnap[pointsToSnap.length - 1];
-        if (!prev || Math.abs(prev.lat - sLat) > 0.0001 || Math.abs(prev.lng - sLng) > 0.0001) {
-          pointsToSnap.push({ lat: sLat, lng: sLng });
-        }
-      }
-    });
-    if (hasPunchOut) {
-      const prev = pointsToSnap[pointsToSnap.length - 1];
-      if (!prev || Math.abs(prev.lat - punchOutLat) > 0.0001 || Math.abs(prev.lng - punchOutLng) > 0.0001) {
-        pointsToSnap.push({ lat: punchOutLat, lng: punchOutLng });
-      }
-    } else if (hasLiveCoords) {
-      const prev = pointsToSnap[pointsToSnap.length - 1];
-      if (!prev || Math.abs(prev.lat - displayLat) > 0.0001 || Math.abs(prev.lng - displayLng) > 0.0001) {
-        pointsToSnap.push({ lat: displayLat, lng: displayLng });
-      }
-    }
-
-    const maxSnapSpanMeters = pointsToSnap.reduce((maxD, pt) => {
-      const d = getDistanceMeters(pointsToSnap[0].lat, pointsToSnap[0].lng, pt.lat, pt.lng);
-      return d > maxD ? d : maxD;
-    }, 0);
-
-    if (roadSnapEnabled && pointsToSnap.length > 1 && maxSnapSpanMeters >= 150) {
-      fetchRoadSnappedRoute(pointsToSnap)
-        .then((res) => {
-          if (!isCancelled && res) {
-            setSnappedRouteState(res);
-          }
-        })
-        .catch(() => {
-          if (!isCancelled) setSnappedRouteState(null);
-        });
-    } else {
-      setSnappedRouteState(null);
-    }
-
-    if (roadSnapEnabled && !isShiftConcluded && validTarget?.lat && validTarget?.lng) {
-      snapCoordinateToRoad(validTarget.lat, validTarget.lng)
-        .then((res) => {
-          if (!isCancelled && res) {
-            setSnappedLiveGps(res);
-          }
-        })
-        .catch(() => {
-          if (!isCancelled) setSnappedLiveGps(null);
-        });
-    } else {
-      setSnappedLiveGps(null);
-    }
-
-    return () => {
-      isCancelled = true;
-    };
-  }, [
-    roadSnapEnabled,
-    isShiftConcluded,
-    hasPunchIn,
-    punchInLat,
-    punchInLng,
-    hasPunchOut,
-    punchOutLat,
-    punchOutLng,
-    hasLiveCoords,
-    displayLat,
-    displayLng,
-    stops,
-    validTarget?.id,
-    validTarget?.lat,
-    validTarget?.lng
-  ]);
+  // Road snapping permanently disabled: render authentic hardware GPS path without OSRM street loops
 
   // Draw clean map markers & route with smooth persistent live-pin updates (zero flicker):
   // - Before Punch-Out: ONLY clean Punch-In anchor + pulsing teardrop Employee Live Pointer
@@ -655,21 +568,14 @@ export default function LiveInteractiveMap({
       appendPointIfDistinct(displayLat, displayLng);
     }
 
-    // 1. Draw the travelled route line only once actual spatial movement (>= 120m from Punch-In) occurs
-    const maxRawSpanMeters = rawLatLngs.reduce((maxD, pt) => {
-      const d = getDistanceMeters(rawLatLngs[0][0], rawLatLngs[0][1], pt[0], pt[1]);
-      return d > maxD ? d : maxD;
-    }, 0);
-    const shouldDrawTrail = rawLatLngs.length > 1 && maxRawSpanMeters >= 120;
+    // 1. Draw the complete travelled route line using clean hardware GPS path
+    const shouldDrawTrail = rawLatLngs.length > 1;
     let drawnPolylineCoords = rawLatLngs;
     if (shouldDrawTrail) {
       const isRoadSnapped = Boolean(roadSnapEnabled && snappedRouteState && snappedRouteState.snapped && snappedRouteState.coords.length > 1);
-      
-      // If road snapping is enabled, but road snapped data hasn't arrived yet and points are far apart (> 2km),
-      // wait for snapped road coords to avoid drawing an ugly straight diagonal line across the landscape
       const isDistantSparse = rawLatLngs.length === 2 && getDistanceMeters(rawLatLngs[0][0], rawLatLngs[0][1], rawLatLngs[1][0], rawLatLngs[1][1]) > 2000;
 
-      if (isRoadSnapped || !isDistantSparse) {
+      if (!roadSnapEnabled || isRoadSnapped || !isDistantSparse) {
         const activePolylineCoords = isRoadSnapped ? snappedRouteState.coords : rawLatLngs;
         drawnPolylineCoords = activePolylineCoords;
         drawnPolylineCoordsRef.current = activePolylineCoords;
@@ -1114,20 +1020,6 @@ export default function LiveInteractiveMap({
 
         {/* Right: Clean Key Controls */}
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
-          <button
-            type="button"
-            onClick={() => setRoadSnapEnabled((prev) => !prev)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-all cursor-pointer ${
-              roadSnapEnabled 
-                ? 'bg-cyan-600 hover:bg-cyan-500 text-white border-cyan-400/50 shadow-xs' 
-                : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-            }`}
-            title="Toggle road-following route (OSRM real road geometry)"
-          >
-            <GitCommit className={`w-3.5 h-3.5 ${roadSnapEnabled ? 'text-cyan-200' : 'text-slate-400'}`} />
-            <span>{roadSnapEnabled ? 'Road Route: ON' : 'GPS Path'}</span>
-          </button>
-
           <button
             type="button"
             onClick={handleFitRoute}

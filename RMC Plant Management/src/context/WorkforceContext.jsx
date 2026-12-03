@@ -140,6 +140,29 @@ function resolveStopTimestampMs(stop, fallbackDateStr = '', punchInMins = null) 
   return 0;
 }
 
+function parseFlexibleTimestampMs(val) {
+  if (!val) return 0;
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  const parsed = Date.parse(val);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function resolveAttendancePunchInMs(record) {
+  if (!record || !record.punchIn) return 0;
+  if (typeof record.punchInTs === 'number' && Number.isFinite(record.punchInTs) && record.punchInTs > 0) {
+    return record.punchInTs;
+  }
+  const dateStr = record.date || (record.createdAt ? getLocalIstDateStr(record.createdAt) : '');
+  if (dateStr) {
+    const mins = parseTimeToMinutes(record.punchIn);
+    const baseMs = Date.parse(`${dateStr}T00:00:00+05:30`);
+    if (Number.isFinite(baseMs)) {
+      return baseMs + mins * 60000;
+    }
+  }
+  return parseFlexibleTimestampMs(record.createdAt);
+}
+
 export function mergeShiftRouteTrail({
   existingTrail = [],
   rawTrailPoints = [],
@@ -151,6 +174,7 @@ export function mergeShiftRouteTrail({
   const shiftDate = punchInRecord?.date || getLocalIstDateStr();
   const shiftDocId = punchInRecord?.id || '';
   const punchInMins = punchInRecord?.punchIn ? parseTimeToMinutes(punchInRecord.punchIn) : null;
+  const routeResetAtMs = parseFlexibleTimestampMs(punchInRecord?.routeResetAt);
 
   const isPunchInStop = (s) =>
     s && (s.category === 'Punch-In Location' || s.category === 'Punch In' || s.status === 'Punch-In Station');
@@ -158,7 +182,7 @@ export function mergeShiftRouteTrail({
     s && (s.category === 'Site Visit' || s.status === 'Visited Site');
 
   let punchInStop = existing.find(isPunchInStop) || null;
-  if (!punchInStop && punchInRecord?.gpsLocation?.lat && punchInRecord?.gpsLocation?.lng) {
+  if (!punchInStop && routeResetAtMs === 0 && punchInRecord?.gpsLocation?.lat && punchInRecord?.gpsLocation?.lng) {
     const pLat = Number(punchInRecord.gpsLocation.lat);
     const pLng = Number(punchInRecord.gpsLocation.lng);
     if (Number.isFinite(pLat) && Number.isFinite(pLng)) {
@@ -201,7 +225,7 @@ export function mergeShiftRouteTrail({
     .map(normalizeWithTs);
 
   // Union-merge BOTH existing accumulated stops and incoming raw native/local breadcrumbs
-  // while rejecting stale points from prior shifts or different attendance docs.
+  // while rejecting stale points from prior shifts, different attendance docs, or pre-reset timestamps.
   const convertedRaw = raw
     .filter((pt) => {
       if (!pt) return false;
@@ -212,8 +236,11 @@ export function mergeShiftRouteTrail({
       if (!Number.isFinite(pLat) || !Number.isFinite(pLng) || pLat === 0 || pLng === 0 || Math.abs(pLat) > 90 || Math.abs(pLng) > 180) {
         return false;
       }
-      if (Number.isFinite(Number(pt.accuracy)) && Number(pt.accuracy) > 250) return false;
+      if (Number.isFinite(Number(pt.accuracy)) && Number(pt.accuracy) > 45) return false;
       const ptTs = resolveStopTimestampMs(pt, pt.date || shiftDate, punchInMins);
+      if (routeResetAtMs > 0 && (ptTs <= 0 || ptTs <= routeResetAtMs)) {
+        return false;
+      }
       if (shiftStartMs > 0 && ptTs > 0 && ptTs < shiftStartMs - 120000) {
         return false;
       }
@@ -321,27 +348,71 @@ export function pickNewerAttendanceRecord(existing, incoming) {
   const inLocTs = incoming.lastKnownLocation?.timestamp ? Date.parse(incoming.lastKnownLocation.timestamp) : 0;
   const exUpdTs = existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
   const inUpdTs = incoming.updatedAt ? Date.parse(incoming.updatedAt) : 0;
+  const exResetTs = parseFlexibleTimestampMs(existing.routeResetAt);
+  const inResetTs = parseFlexibleTimestampMs(incoming.routeResetAt);
 
+  const preferExistingByTime = Number.isFinite(exUpdTs) && Number.isFinite(inUpdTs) && exUpdTs > inUpdTs;
   const preferExistingLoc = existing.lastKnownLocation && (!incoming.lastKnownLocation || (Number.isFinite(exLocTs) && Number.isFinite(inLocTs) && exLocTs > inLocTs));
-  const preferExistingTrail = Array.isArray(existing.routeTrail) && existing.routeTrail.length > (Array.isArray(incoming.routeTrail) ? incoming.routeTrail.length : 0) && exUpdTs > inUpdTs;
+
+  let resolvedTrail;
+  let resolvedResetAt;
+  let resolvedDistKm;
+  if (inResetTs > exResetTs) {
+    resolvedTrail = Array.isArray(incoming.routeTrail) ? incoming.routeTrail : [];
+    resolvedResetAt = incoming.routeResetAt;
+    resolvedDistKm = (incoming.totalDistanceKm !== null && incoming.totalDistanceKm !== undefined) ? incoming.totalDistanceKm : 0;
+  } else if (exResetTs > inResetTs) {
+    resolvedTrail = Array.isArray(existing.routeTrail) ? existing.routeTrail : [];
+    resolvedResetAt = existing.routeResetAt;
+    resolvedDistKm = (existing.totalDistanceKm !== null && existing.totalDistanceKm !== undefined) ? existing.totalDistanceKm : 0;
+  } else {
+    const preferExistingTrail = Array.isArray(existing.routeTrail) && existing.routeTrail.length > (Array.isArray(incoming.routeTrail) ? incoming.routeTrail.length : 0) && exUpdTs > inUpdTs;
+    resolvedTrail = preferExistingTrail ? existing.routeTrail : ((incoming.routeTrail && incoming.routeTrail.length > 0) ? incoming.routeTrail : existing.routeTrail);
+    resolvedResetAt = incoming.routeResetAt || existing.routeResetAt || null;
+    resolvedDistKm = (incoming.totalDistanceKm !== null && incoming.totalDistanceKm !== undefined) ? incoming.totalDistanceKm : existing.totalDistanceKm;
+  }
+
+  const newerRecord = preferExistingByTime ? existing : incoming;
+  const olderRecord = preferExistingByTime ? incoming : existing;
 
   return {
     ...existing,
     ...incoming,
     punchIn: incoming.punchIn || existing.punchIn,
-    punchOut: incoming.punchOut || existing.punchOut,
-    workingHours: (incoming.workingHours !== null && incoming.workingHours !== undefined) ? incoming.workingHours : existing.workingHours,
-    eligibleHours: (incoming.eligibleHours !== null && incoming.eligibleHours !== undefined) ? incoming.eligibleHours : existing.eligibleHours,
-    totalDistanceKm: (incoming.totalDistanceKm !== null && incoming.totalDistanceKm !== undefined) ? incoming.totalDistanceKm : existing.totalDistanceKm,
+    punchInTs: incoming.punchInTs || existing.punchInTs || null,
+    punchOut: newerRecord.punchOut !== undefined ? newerRecord.punchOut : (incoming.punchOut || existing.punchOut),
+    workingHours: (newerRecord.workingHours !== null && newerRecord.workingHours !== undefined) ? newerRecord.workingHours : olderRecord.workingHours,
+    eligibleHours: (newerRecord.eligibleHours !== null && newerRecord.eligibleHours !== undefined) ? newerRecord.eligibleHours : olderRecord.eligibleHours,
+    grossHours: (newerRecord.grossHours !== null && newerRecord.grossHours !== undefined) ? newerRecord.grossHours : olderRecord.grossHours,
+    totalDistanceKm: resolvedDistKm,
+    routeResetAt: resolvedResetAt,
     gpsLocation: incoming.gpsLocation || existing.gpsLocation,
-    exitGpsLocation: incoming.exitGpsLocation || existing.exitGpsLocation,
+    exitGpsLocation: newerRecord.exitGpsLocation || olderRecord.exitGpsLocation,
     lastKnownLocation: preferExistingLoc ? existing.lastKnownLocation : (incoming.lastKnownLocation || existing.lastKnownLocation),
     geofenceStatus: preferExistingLoc ? (existing.geofenceStatus || incoming.geofenceStatus) : (incoming.geofenceStatus || existing.geofenceStatus),
-    routeTrail: preferExistingTrail ? existing.routeTrail : ((incoming.routeTrail && incoming.routeTrail.length > 0) ? incoming.routeTrail : existing.routeTrail),
+    routeTrail: resolvedTrail,
     selfieUrl: incoming.selfieUrl || existing.selfieUrl,
-    status: incoming.status || existing.status,
+    status: newerRecord.status || olderRecord.status,
+    completionStatus: newerRecord.completionStatus || olderRecord.completionStatus,
     lateStatus: incoming.lateStatus !== undefined ? incoming.lateStatus : existing.lateStatus,
     lateMinutes: incoming.lateMinutes || existing.lateMinutes || 0,
+    breaks: Array.isArray(newerRecord.breaks) ? newerRecord.breaks : (Array.isArray(olderRecord.breaks) ? olderRecord.breaks : []),
+    isOnBreak: newerRecord.isOnBreak !== undefined ? newerRecord.isOnBreak : Boolean(olderRecord.isOnBreak),
+    breakStartTime: newerRecord.breakStartTime !== undefined ? newerRecord.breakStartTime : olderRecord.breakStartTime,
+    breakStartTs: newerRecord.breakStartTs !== undefined ? newerRecord.breakStartTs : olderRecord.breakStartTs,
+    totalBreakMinutes: newerRecord.totalBreakMinutes !== undefined ? newerRecord.totalBreakMinutes : (olderRecord.totalBreakMinutes || 0),
+    totalBreakSeconds: newerRecord.totalBreakSeconds !== undefined ? newerRecord.totalBreakSeconds : (olderRecord.totalBreakSeconds || 0),
+    dutyReport: newerRecord.dutyReport || olderRecord.dutyReport || null,
+    dutyReportSubmittedAt: newerRecord.dutyReportSubmittedAt || olderRecord.dutyReportSubmittedAt || null,
+    isIncomplete: newerRecord.isIncomplete !== undefined ? newerRecord.isIncomplete : Boolean(olderRecord.isIncomplete),
+    incompleteFlag: newerRecord.incompleteFlag !== undefined ? newerRecord.incompleteFlag : Boolean(olderRecord.incompleteFlag),
+    needsAdminVerification: newerRecord.needsAdminVerification !== undefined ? newerRecord.needsAdminVerification : Boolean(olderRecord.needsAdminVerification),
+    missedPunchOutAt: newerRecord.missedPunchOutAt || olderRecord.missedPunchOutAt || null,
+    reminderTriggeredAt: newerRecord.reminderTriggeredAt || olderRecord.reminderTriggeredAt || null,
+    verifiedByAdmin: newerRecord.verifiedByAdmin !== undefined ? newerRecord.verifiedByAdmin : Boolean(olderRecord.verifiedByAdmin),
+    verifiedAt: newerRecord.verifiedAt || olderRecord.verifiedAt || null,
+    manualPunchOutBy: newerRecord.manualPunchOutBy || olderRecord.manualPunchOutBy || null,
+    adminVerificationNotes: newerRecord.adminVerificationNotes || olderRecord.adminVerificationNotes || null,
     updatedAt: exUpdTs > inUpdTs ? existing.updatedAt : (incoming.updatedAt || existing.updatedAt),
   };
 }
@@ -867,15 +938,18 @@ export const WorkforceProvider = ({ children }) => {
       const landmarkName = addrInfo?.landmarkName || ping.landmarkName || 'Live Device Fix';
       const address = addrInfo?.address || `${lat.toFixed(5)}°N, ${lng.toFixed(5)}°E`;
 
+      const accRounded = Math.round(ping.accuracy || 15);
       updateLiveLocationRef.current?.(activeRecord.employeeId || empId, {
         lat,
         lng,
-        accuracy: Math.round(ping.accuracy || 15),
+        accuracy: accRounded,
         timestamp: ping.timestamp || new Date().toISOString(),
         address,
         landmarkName,
       });
-      recordEmployeeBreadcrumb(activeRecord.employeeId || empId, lat, lng, landmarkName);
+      if (accRounded <= 45) {
+        recordEmployeeBreadcrumb(activeRecord.employeeId || empId, lat, lng, landmarkName);
+      }
     } catch (err) {
       console.warn('Live ping routing error:', err);
     } finally {
@@ -1803,15 +1877,8 @@ export const WorkforceProvider = ({ children }) => {
       }
       await removeDocument(COLLECTIONS.USERS, `USR-${cleanId}`).catch(() => {});
       await removeDocument(COLLECTIONS.USERS, cleanId).catch(() => {});
-      await removeDocument(COLLECTIONS.LIVE_LOCATIONS, cleanId).catch(() => {});
       if (empToDelete?.firebaseUid) {
         await removeDocument(COLLECTIONS.USERS, empToDelete.firebaseUid).catch(() => {});
-      }
-      const allUserDocs = await fetchCollection(COLLECTIONS.USERS).catch(() => []);
-      for (const uDoc of allUserDocs) {
-        if (uDoc?.id && ((uDoc.employeeId || '').toUpperCase() === cleanId || uDoc.id === `USR-${cleanId}`)) {
-          await removeDocument(COLLECTIONS.USERS, uDoc.id).catch(() => {});
-        }
       }
       if (empToDelete) {
         await removeEmployeeLoginDirectory(empToDelete).catch(() => {});
@@ -2147,6 +2214,7 @@ export const WorkforceProvider = ({ children }) => {
       }];
     }
 
+    const punchInTs = options.punchInTs || Date.now();
     const newRecord = {
       ...(existingIndex >= 0 ? data.attendance[existingIndex] : {}),
       id: existingIndex >= 0 ? (data.attendance[existingIndex].id || docId) : docId,
@@ -2158,14 +2226,35 @@ export const WorkforceProvider = ({ children }) => {
       role: emp.role,
       plant: emp.plant || (data.plants && data.plants[0]?.name) || 'Central Plant',
       punchIn: actualPunchIn, // Always record the actual real punch in time
-      punchOut: existingIndex >= 0 ? data.attendance[existingIndex].punchOut : null, // Starting shift - punch out is null until clocked out
-      workingHours: existingIndex >= 0 ? data.attendance[existingIndex].workingHours : null,
-      eligibleHours: existingIndex >= 0 ? data.attendance[existingIndex].eligibleHours : null,
-      totalDistanceKm: existingIndex >= 0 ? (data.attendance[existingIndex].totalDistanceKm || 0.0) : 0.0,
+      punchInTs,
+      punchOut: null, // Fresh shift - punch out is null until clocked out
+      workingHours: null,
+      grossHours: null,
+      eligibleHours: null,
+      totalDistanceKm: 0.0,
       status: 'Present',
+      completionStatus: 'In Progress',
+      isHalfDay: false,
       lateStatus,
       lateMinutes,
       overtimeHours: 0,
+      breaks: [],
+      isOnBreak: false,
+      breakStartTime: null,
+      breakStartTs: null,
+      totalBreakMinutes: 0,
+      totalBreakSeconds: 0,
+      dutyReport: null,
+      dutyReportSubmittedAt: null,
+      isIncomplete: false,
+      incompleteFlag: false,
+      needsAdminVerification: false,
+      missedPunchOutAt: null,
+      reminderTriggeredAt: null,
+      verifiedByAdmin: false,
+      verifiedAt: null,
+      manualPunchOutBy: null,
+      adminVerificationNotes: null,
       remarks: options.remarks || 'Clocked in via RMC Mobile/Web Console',
       selfieUrl: options.selfieUrl || (existingIndex >= 0 ? data.attendance[existingIndex].selfieUrl : null),
       gpsLocation: effectiveGps,
@@ -2257,6 +2346,72 @@ export const WorkforceProvider = ({ children }) => {
     return newRecord;
   };
 
+  const resolveEmployeeProfile = (targetId) => {
+    let emp = data.employees.find(
+      (e) => e.id === targetId ||
+             e.employeeId === targetId ||
+             e.id?.toLowerCase() === targetId?.toLowerCase() ||
+             e.employeeId?.toLowerCase() === targetId?.toLowerCase()
+    );
+    if (!emp) {
+      const roleAcc = OFFICIAL_ROLE_ACCOUNTS.find(
+        (r) => r.employeeId === targetId ||
+               r.id === targetId ||
+               r.employeeId?.toLowerCase() === targetId?.toLowerCase() ||
+               r.email?.toLowerCase() === targetId?.toLowerCase()
+      );
+      if (roleAcc) {
+        emp = { id: roleAcc.employeeId || roleAcc.id, employeeId: roleAcc.employeeId || roleAcc.id, name: roleAcc.name, role: roleAcc.role, plant: roleAcc.plantLocation };
+      }
+    }
+    if (!emp && user && (user.employeeId === targetId || user.id === targetId)) {
+      emp = { id: user.employeeId || user.id, employeeId: user.employeeId || user.id, name: user.name, role: user.role, plant: user.plantLocation };
+    }
+    return emp || { id: targetId, employeeId: targetId, name: targetId, role: 'Staff' };
+  };
+
+  const syncAttendanceRecordState = async (updatedRecord, { persistCloud = true } = {}) => {
+    const cleanRec = sanitizeForFirestore(updatedRecord);
+    const seedPrevList = attendanceRef.current || [];
+    const sIdx = seedPrevList.findIndex(
+      (a) => a.id === updatedRecord.id || (a.date === updatedRecord.date && attendanceMatchesEmployee(a, updatedRecord.employeeId))
+    );
+    let nextRefList;
+    if (sIdx >= 0) {
+      nextRefList = [...seedPrevList];
+      nextRefList[sIdx] = updatedRecord;
+    } else {
+      nextRefList = [updatedRecord, ...seedPrevList];
+    }
+    attendanceRef.current = sanitizeAttendance(nextRefList);
+
+    realtimeSync.publishAttendance(updatedRecord);
+
+    setData((prev) => {
+      const prevList = prev.attendance || [];
+      const pIdx = prevList.findIndex(
+        (a) => a.id === updatedRecord.id || (a.date === updatedRecord.date && attendanceMatchesEmployee(a, updatedRecord.employeeId))
+      );
+      let copy;
+      if (pIdx >= 0) {
+        copy = [...prevList];
+        copy[pIdx] = updatedRecord;
+      } else {
+        copy = [updatedRecord, ...prevList];
+      }
+      return { ...prev, attendance: sanitizeAttendance(copy) };
+    });
+
+    if (persistCloud) {
+      await Promise.race([
+        saveDocumentWithId(COLLECTIONS.ATTENDANCE, updatedRecord.id, cleanRec).catch((fsErr) => {
+          console.warn(`Firestore attendance sync notice for ${updatedRecord.id}:`, fsErr?.message || fsErr);
+        }),
+        new Promise((res) => setTimeout(res, 1200))
+      ]);
+    }
+  };
+
   const resetTodayAttendance = async (employeeId) => {
     const today = getLocalIstDateStr();
     const targetId = employeeId || user?.employeeId || user?.id || (
@@ -2270,7 +2425,8 @@ export const WorkforceProvider = ({ children }) => {
     if (!targetId) return;
     const cleanTargetId = resolveCanonicalEmployeeId(targetId);
 
-    const matchingRecords = (data.attendance || []).filter((a) => {
+    const currentList = attendanceRef.current || data.attendance || [];
+    const matchingRecords = currentList.filter((a) => {
       const aDate = a.date || (a.createdAt ? getLocalIstDateStr(a.createdAt) : '');
       return aDate === today && attendanceMatchesEmployee(a, cleanTargetId);
     });
@@ -2285,6 +2441,16 @@ export const WorkforceProvider = ({ children }) => {
           }
         }
       }
+      await removeDocument(COLLECTIONS.LIVE_LOCATIONS, cleanTargetId).catch(() => {});
+      deleteEmployeeRouteHistory(cleanTargetId);
+      try { nativeTracking.clearLocalTrail(cleanTargetId); } catch {}
+
+      const nextRef = (attendanceRef.current || []).filter((a) => {
+        const aDate = a.date || (a.createdAt ? getLocalIstDateStr(a.createdAt) : '');
+        return !(aDate === today && attendanceMatchesEmployee(a, cleanTargetId));
+      });
+      attendanceRef.current = sanitizeAttendance(nextRef);
+
       setData((prev) => {
         const nextAttendance = (prev.attendance || []).filter((a) => {
           const aDate = a.date || (a.createdAt ? getLocalIstDateStr(a.createdAt) : '');
@@ -2309,6 +2475,140 @@ export const WorkforceProvider = ({ children }) => {
     return false;
   };
 
+  const findOpenShiftRecord = (cleanTargetId, options = {}) => {
+    const list = attendanceRef.current || data.attendance || [];
+    const today = getLocalIstDateStr();
+    const yesterday = getLocalIstDateStr(Date.now() - 86400000);
+
+    if (options.attendanceId) {
+      const byIdIdx = list.findIndex((a) => a.id === options.attendanceId);
+      if (byIdIdx >= 0) return list[byIdIdx];
+    }
+    if (options.date) {
+      const byDate = list.find((a) => {
+        const aDate = a.date || (a.createdAt ? getLocalIstDateStr(a.createdAt) : '');
+        return aDate === options.date && attendanceMatchesEmployee(a, cleanTargetId);
+      });
+      if (byDate) return byDate;
+    }
+    const todayRec = list.find((a) => {
+      const aDate = a.date || (a.createdAt ? getLocalIstDateStr(a.createdAt) : '');
+      return aDate === today && attendanceMatchesEmployee(a, cleanTargetId);
+    });
+    if (todayRec) return todayRec;
+
+    return list.find((a) => {
+      const aDate = a.date || (a.createdAt ? getLocalIstDateStr(a.createdAt) : '');
+      return aDate === yesterday && attendanceMatchesEmployee(a, cleanTargetId) && Boolean(a.punchIn) && !a.punchOut;
+    }) || null;
+  };
+
+  const startBreak = async (employeeId, reason = 'Lunch / Break') => {
+    const targetId = employeeId || user?.employeeId || user?.id;
+    if (!targetId) throw new Error('Employee ID is required to start a break.');
+    const emp = resolveEmployeeProfile(targetId);
+    const cleanTargetId = resolveCanonicalEmployeeId(emp.employeeId || emp.id || targetId);
+    const currentRecord = findOpenShiftRecord(cleanTargetId);
+
+    if (!currentRecord || !currentRecord.punchIn) {
+      throw new Error('Cannot start break before punching in.');
+    }
+    if (currentRecord.punchOut) {
+      throw new Error('Shift has already ended.');
+    }
+    if (currentRecord.isOnBreak) {
+      return currentRecord;
+    }
+
+    const nowTs = Date.now();
+    const nowIso = new Date(nowTs).toISOString();
+    const nowTime = getNowIndian12Hr(false);
+    const existingBreaks = Array.isArray(currentRecord.breaks) ? [...currentRecord.breaks] : [];
+    const newBreak = {
+      id: `BRK-${nowTs}`,
+      reason: reason || 'Lunch / Break',
+      startTime: nowTime,
+      startTs: nowTs,
+      startIso: nowIso,
+      endTime: null,
+      endTs: null,
+      durationMinutes: 0,
+      durationSeconds: 0,
+    };
+
+    const updatedRecord = {
+      ...currentRecord,
+      breaks: [...existingBreaks, newBreak],
+      isOnBreak: true,
+      breakStartTime: nowTime,
+      breakStartTs: nowTs,
+      updatedAt: nowIso,
+    };
+
+    await syncAttendanceRecordState(updatedRecord);
+    addAuditLog(`Break Started (${emp.name})`, 'Attendance', `${reason} started at ${nowTime}`);
+    return updatedRecord;
+  };
+
+  const resumeDuty = async (employeeId) => {
+    const targetId = employeeId || user?.employeeId || user?.id;
+    if (!targetId) throw new Error('Employee ID is required to resume duty.');
+    const emp = resolveEmployeeProfile(targetId);
+    const cleanTargetId = resolveCanonicalEmployeeId(emp.employeeId || emp.id || targetId);
+    const currentRecord = findOpenShiftRecord(cleanTargetId);
+
+    if (!currentRecord || !currentRecord.punchIn) {
+      throw new Error('No active duty session found.');
+    }
+    if (!currentRecord.isOnBreak) {
+      return currentRecord;
+    }
+
+    const endTs = Date.now();
+    const endIso = new Date(endTs).toISOString();
+    const endTime = getNowIndian12Hr(false);
+    const existingBreaks = Array.isArray(currentRecord.breaks) ? [...currentRecord.breaks] : [];
+    let closedOne = false;
+    const updatedBreaks = existingBreaks.map((brk, idx) => {
+      const isLastOpen = !brk.endTime && !brk.endTs && (!closedOne && idx === existingBreaks.length - 1);
+      if (isLastOpen || (!brk.endTime && !brk.endTs)) {
+        closedOne = true;
+        const startTs = brk.startTs || currentRecord.breakStartTs || endTs;
+        const durSecs = Math.max(0, Math.round((endTs - startTs) / 1000));
+        const durMins = Number((durSecs / 60).toFixed(2));
+        return {
+          ...brk,
+          endTime,
+          endTs,
+          endIso,
+          durationMinutes: durMins,
+          durationSeconds: durSecs,
+        };
+      }
+      return brk;
+    });
+
+    const totalBreakSeconds = updatedBreaks.reduce((sum, b) => sum + (Number(b.durationSeconds) || Math.round((Number(b.durationMinutes) || 0) * 60)), 0);
+    const totalBreakMinutes = Number((totalBreakSeconds / 60).toFixed(1));
+
+    const updatedRecord = {
+      ...currentRecord,
+      breaks: updatedBreaks,
+      isOnBreak: false,
+      breakStartTime: null,
+      breakStartTs: null,
+      totalBreakMinutes,
+      totalBreakSeconds,
+      updatedAt: endIso,
+    };
+
+    await syncAttendanceRecordState(updatedRecord);
+    addAuditLog(`Duty Resumed (${emp.name})`, 'Attendance', `Resumed at ${endTime} (Total break: ${totalBreakMinutes}m)`);
+    return updatedRecord;
+  };
+
+  const endBreak = resumeDuty;
+
   const checkOut = async (employeeId, options = {}) => {
     const today = getLocalIstDateStr();
     const nowTime = options.time ? formatToIndian12Hr(options.time) : getNowIndian12Hr(false);
@@ -2324,81 +2624,83 @@ export const WorkforceProvider = ({ children }) => {
     if (!targetId) {
       throw new Error('Authentication required: Employee ID could not be identified for attendance punch out.');
     }
-    
-    let emp = data.employees.find(
-      (e) => e.id === targetId || 
-             e.employeeId === targetId || 
-             e.id?.toLowerCase() === targetId?.toLowerCase() ||
-             e.employeeId?.toLowerCase() === targetId?.toLowerCase()
-    );
-    if (!emp) {
-      const roleAcc = OFFICIAL_ROLE_ACCOUNTS.find(
-        (r) => r.employeeId === targetId || 
-               r.id === targetId || 
-               r.employeeId?.toLowerCase() === targetId?.toLowerCase() ||
-               r.email?.toLowerCase() === targetId?.toLowerCase()
-      );
-      if (roleAcc) {
-        emp = { id: roleAcc.employeeId || roleAcc.id, employeeId: roleAcc.employeeId || roleAcc.id, name: roleAcc.name, role: roleAcc.role, plant: roleAcc.plantLocation };
-      }
-    }
-    if (!emp && user && (user.employeeId === targetId || user.id === targetId || !employeeId)) {
-      emp = { id: user.employeeId || user.id, employeeId: user.employeeId || user.id, name: user.name, role: user.role, plant: user.plantLocation };
-    }
-    if (!emp) {
-      emp = { id: targetId, employeeId: targetId, name: targetId, role: 'Staff' };
-    }
 
+    const emp = resolveEmployeeProfile(targetId);
     const cleanTargetId = resolveCanonicalEmployeeId(emp.employeeId || emp.id || targetId);
-    const yesterday = getLocalIstDateStr(Date.now() - 86400000);
+    const currentRecord = findOpenShiftRecord(cleanTargetId, {
+      attendanceId: options.attendanceId,
+      date: options.date,
+    });
 
-    let recordIndex = data.attendance.findIndex(
-      (a) => {
-        const aDate = a.date || (a.createdAt ? getLocalIstDateStr(a.createdAt) : '');
-        return aDate === today && attendanceMatchesEmployee(a, cleanTargetId);
-      }
-    );
-    // Support night-shift rollover: if no record for today, check yesterday's open un-punched-out shift
-    if (recordIndex < 0) {
-      recordIndex = data.attendance.findIndex(
-        (a) => {
-          const aDate = a.date || (a.createdAt ? getLocalIstDateStr(a.createdAt) : '');
-          return aDate === yesterday && attendanceMatchesEmployee(a, cleanTargetId) && Boolean(a.punchIn) && !a.punchOut;
-        }
-      );
-    }
-    if (recordIndex < 0 || !data.attendance[recordIndex].punchIn) {
+    if (!currentRecord || !currentRecord.punchIn) {
       throw new Error("No punch-in recorded for " + (emp.name || targetId) + " today (" + today + "). Please punch in first.");
     }
 
-    if (data.attendance[recordIndex].punchOut && !options.allowOverride) {
-      throw new Error("Shift for " + (emp.name || targetId) + " has already been concluded today at " + formatToIndian12Hr(data.attendance[recordIndex].punchOut) + ".");
+    if (currentRecord.punchOut && !options.allowOverride) {
+      throw new Error("Shift for " + (emp.name || targetId) + " has already been concluded today at " + formatToIndian12Hr(currentRecord.punchOut) + ".");
     }
 
-    const currentRecord = data.attendance[recordIndex];
-    const inTotalMins = parseTimeToMinutes(currentRecord.punchIn);
-    const outTotalMins = parseTimeToMinutes(nowTime);
-    let totalMins = outTotalMins - inTotalMins;
-    if (totalMins < 0) totalMins += 24 * 60; // night shift rollover
+    const endTs = options.endTs || Date.now();
+    const endIso = new Date(endTs).toISOString();
 
-    // Total elapsed hours
-    const workingHours = Number((totalMins / 60).toFixed(1));
+    // Auto-close any active break before computing net duty hours
+    let finalBreaks = Array.isArray(currentRecord.breaks) ? [...currentRecord.breaks] : [];
+    if (currentRecord.isOnBreak || finalBreaks.some((b) => !b.endTime && !b.endTs)) {
+      finalBreaks = finalBreaks.map((brk) => {
+        if (!brk.endTime && !brk.endTs) {
+          const startTs = brk.startTs || currentRecord.breakStartTs || endTs;
+          const durSecs = Math.max(0, Math.round((endTs - startTs) / 1000));
+          return {
+            ...brk,
+            endTime: nowTime,
+            endTs,
+            endIso,
+            durationMinutes: Number((durSecs / 60).toFixed(2)),
+            durationSeconds: durSecs,
+          };
+        }
+        return brk;
+      });
+    }
+    const totalBreakSeconds = finalBreaks.reduce(
+      (sum, b) => sum + (Number(b.durationSeconds) || Math.round((Number(b.durationMinutes) || 0) * 60)),
+      0
+    );
+    const actualBreakMins = options.breakDeductionMins !== undefined
+      ? Math.max(0, Number(options.breakDeductionMins) || 0)
+      : Number((totalBreakSeconds / 60).toFixed(1));
+
+    // Gross elapsed minutes
+    let grossMins;
+    const isPastDateShift = Boolean(currentRecord.date && currentRecord.date !== today);
+    if (!options.time && isPastDateShift) {
+      const startMs = resolveAttendancePunchInMs(currentRecord);
+      grossMins = startMs > 0 ? Math.max(0, Math.round((endTs - startMs) / 60000)) : 0;
+    } else {
+      const inTotalMins = parseTimeToMinutes(currentRecord.punchIn);
+      const outTotalMins = parseTimeToMinutes(nowTime);
+      grossMins = outTotalMins - inTotalMins;
+      if (grossMins < 0) grossMins += 24 * 60; // night shift rollover
+    }
+
+    const grossHours = Number((grossMins / 60).toFixed(2));
+    const netMins = Math.max(0, grossMins - actualBreakMins);
+    const workingHours = Number((netMins / 60).toFixed(2));
+
     // Inspect company approved break policy (if configured)
     const shift = data.shifts.find((s) => s.id === emp.shiftId) || data.shifts[0];
-    const unpaidBreakMins = Number(shift?.unpaidBreakMinutes || data.hrSettings?.unpaidBreakMinutes || 0);
-    const eligibleMins = Math.max(0, totalMins - unpaidBreakMins);
+    const policyBreakMins = Number(shift?.unpaidBreakMinutes || data.hrSettings?.unpaidBreakMinutes || 0);
+    const effectiveBreakMins = Math.max(actualBreakMins, policyBreakMins);
+    const eligibleMins = Math.max(0, grossMins - effectiveBreakMins);
     const eligibleHours = Number((eligibleMins / 60).toFixed(2));
 
     // Company Policy: 8 hours 30 mins (510 mins) eligible working time threshold
-    // >= 8h 30m -> Present - Full Day
-    // < 8h 30m -> Half Day
     const isFullDay = eligibleMins >= 510;
-    const isHalfDay = !isFullDay;
-    const finalAttendanceStatus = isFullDay ? 'Present' : 'Half Day';
-    const calculatedStatus = finalAttendanceStatus;
+    const isHalfDay = options.status ? options.status === 'Half Day' : !isFullDay;
+    const finalAttendanceStatus = options.status || (isFullDay ? 'Present' : 'Half Day');
 
     const otThreshold = shift?.otThresholdHours || 8.5;
-    const overtimeHours = eligibleHours > otThreshold ? Number((eligibleHours - otThreshold).toFixed(1)) : 0;
+    const overtimeHours = eligibleHours > otThreshold ? Number((eligibleHours - otThreshold).toFixed(2)) : 0;
 
     // Finalize route trail by merging native device breadcrumbs + local route histories without losing any waypoints
     const exitGps = options.exitGpsLocation || options.gpsLocation || null;
@@ -2429,13 +2731,10 @@ export const WorkforceProvider = ({ children }) => {
       let exitLat = Number(exitGps.lat);
       let exitLng = Number(exitGps.lng);
 
-      // Anchor against last recorded waypoint, or current live position, or the verified Punch-In station
       const anchor = (finalRouteTrail.length > 0 ? finalRouteTrail[finalRouteTrail.length - 1] : null)
         || currentRecord.lastKnownLocation
         || currentRecord.gpsLocation;
 
-      // Outlier guard: If exitGps jumps > 35 KM away from shift origin / punch-in,
-      // it is an ISP network gateway anomaly (e.g. Pune/Mumbai telecom hub).
       if (anchor && anchor.lat && anchor.lng) {
         const distToAnchor = calculateDistanceMeters(Number(anchor.lat), Number(anchor.lng), exitLat, exitLng);
         if (distToAnchor > 35000) {
@@ -2457,15 +2756,14 @@ export const WorkforceProvider = ({ children }) => {
       if (distToLast > 20 || finalRouteTrail.length === 0) {
         const prevKm = lastStop?.distanceKm || 0;
         const addKm = lastStop ? Number((distToLast / 1000).toFixed(2)) : 0;
-        const exitTs = Date.now();
         finalRouteTrail.push({
           stopNo: finalRouteTrail.length + 1,
           title: "Punch-Out: " + (cleanExitGps.landmarkName || cleanExitGps.shortName || 'Shift End Station'),
           category: 'Punch-Out Location',
           address: cleanExitGps.address || (exitLat.toFixed(4) + "°N, " + exitLng.toFixed(4) + "°E"),
           time: nowTime,
-          ts: exitTs,
-          timestamp: cleanExitGps.timestamp || new Date(exitTs).toISOString(),
+          ts: endTs,
+          timestamp: cleanExitGps.timestamp || endIso,
           lat: exitLat,
           lng: exitLng,
           status: 'Punch-Out Station',
@@ -2479,7 +2777,6 @@ export const WorkforceProvider = ({ children }) => {
     finalRouteTrail = cleanRawRoutePipeline(finalRouteTrail);
     deleteEmployeeRouteHistory(cleanTargetId);
 
-    // Exact, sharp cumulative kilometers calculation (prefer cleaned route over corrupted raw cloud distance)
     const computedDistanceKm = calculateAccurateRouteDistanceKm(finalRouteTrail);
     const existingDistanceKm = Number(currentRecord.totalDistanceKm || 0);
     const isExistingPlausible = existingDistanceKm > 0 && existingDistanceKm <= 350 &&
@@ -2489,34 +2786,45 @@ export const WorkforceProvider = ({ children }) => {
       : Number((isExistingPlausible ? existingDistanceKm : computedDistanceKm).toFixed(2));
 
     const authUid = auth.currentUser?.uid || currentRecord.userId || user?.uid || user?.id || null;
+    const resolvedDutyReport = options.dutyReport || currentRecord.dutyReport || null;
+    const isAdminManual = Boolean(options.isAdminManualPunchOut);
 
     const updatedRecord = {
       ...currentRecord,
       userId: authUid,
       companyId: currentRecord.companyId || activeCompanyId,
       punchOut: nowTime,
+      punchOutTs: endTs,
+      grossHours,
       workingHours,
       eligibleHours,
       status: finalAttendanceStatus,
       overtimeHours,
       isHalfDay,
-      completionStatus: isFullDay ? 'Full Day' : 'Half Day',
+      completionStatus: options.completionStatus || (finalAttendanceStatus === 'Half Day' ? 'Half Day' : 'Full Day'),
+      breaks: finalBreaks,
+      isOnBreak: false,
+      breakStartTime: null,
+      breakStartTs: null,
+      totalBreakMinutes: actualBreakMins,
+      totalBreakSeconds,
+      dutyReport: resolvedDutyReport,
+      dutyReportSubmittedAt: resolvedDutyReport ? (resolvedDutyReport.submittedAt || currentRecord.dutyReportSubmittedAt || endIso) : null,
+      isIncomplete: false,
+      incompleteFlag: false,
+      needsAdminVerification: false,
+      verifiedByAdmin: isAdminManual ? true : Boolean(currentRecord.verifiedByAdmin),
+      verifiedAt: isAdminManual ? endIso : (currentRecord.verifiedAt || null),
+      manualPunchOutBy: isAdminManual ? (options.verifiedBy || user?.name || 'Admin') : (currentRecord.manualPunchOutBy || null),
+      adminVerificationNotes: isAdminManual ? (options.verificationNotes || options.remarks || '') : (currentRecord.adminVerificationNotes || null),
       totalDistanceKm,
       exitGpsLocation: cleanExitGps,
       lastKnownLocation: cleanExitGps || currentRecord.lastKnownLocation || currentRecord.gpsLocation || null,
-      exitGeofenceStatus: options.geofenceStatus || (exitGps ? 'Shift Concluded (GPS Verified)' : 'Shift Concluded'),
+      exitGeofenceStatus: options.geofenceStatus || (isAdminManual ? 'Verified & Closed by Admin' : (exitGps ? 'Shift Concluded (GPS Verified)' : 'Shift Concluded')),
       routeTrail: finalRouteTrail,
-      remarks: options.remarks ? (currentRecord.remarks + " | Out: " + options.remarks) : currentRecord.remarks,
-      updatedAt: new Date().toISOString(),
+      remarks: options.remarks ? ((currentRecord.remarks ? currentRecord.remarks + ' | ' : '') + 'Out: ' + options.remarks) : currentRecord.remarks,
+      updatedAt: endIso,
     };
-
-    // Instant Broadcast to Admin Dashboard via real-time telemetry (<50ms)
-    realtimeSync.publishAttendance(updatedRecord);
-
-    // Authoritative Cloud Firestore persistence with resilient offline fallback (asynchronous non-blocking)
-    saveDocumentWithId(COLLECTIONS.ATTENDANCE, updatedRecord.id, updatedRecord).catch((fsErr) => {
-      console.warn('Firestore attendance checkout sync notice (persisting locally):', fsErr.message);
-    });
 
     const checkoutLiveLoc = cleanExitGps || currentRecord.lastKnownLocation || currentRecord.gpsLocation || null;
     saveDocumentWithId(COLLECTIONS.LIVE_LOCATIONS, cleanTargetId, sanitizeForFirestore({
@@ -2540,29 +2848,55 @@ export const WorkforceProvider = ({ children }) => {
       updatedAt: updatedRecord.updatedAt,
     })).catch(() => {});
 
-    setData((prev) => {
-      const prevList = prev.attendance || [];
-      const recDate = updatedRecord.date || today;
-      const pIdx = prevList.findIndex((a) => a.id === updatedRecord.id || (a.date === recDate && attendanceMatchesEmployee(a, cleanTargetId)));
-      let copy;
-      if (pIdx >= 0) {
-        copy = [...prevList];
-        copy[pIdx] = updatedRecord;
-      } else {
-        copy = [updatedRecord, ...prevList];
-      }
-      return { ...prev, attendance: sanitizeAttendance(copy) };
-    });
+    await syncAttendanceRecordState(updatedRecord, { persistCloud: true });
 
-    addAuditLog("Punch Out (" + emp.name + ")", 'Attendance', "Out: " + nowTime + " | Worked: " + workingHours + "h (" + finalAttendanceStatus + ") | Traveled: " + totalDistanceKm + " km" + (overtimeHours > 0 ? " | OT: " + overtimeHours + "h" : ""));
+    addAuditLog(
+      isAdminManual ? `Admin Manual Punch Out (${emp.name})` : `Punch Out (${emp.name})`,
+      'Attendance',
+      `Out: ${nowTime} | Net Worked: ${workingHours}h (Break: ${actualBreakMins}m) | Status: ${finalAttendanceStatus} | Traveled: ${totalDistanceKm} km${overtimeHours > 0 ? ` | OT: ${overtimeHours}h` : ''}`
+    );
     addNotification({
-      title: isFullDay ? 'Shift Completed (Full Day)' : 'Shift Completed (Half Day)',
-      desc: `${emp.name} (${cleanTargetId}) clocked out at ${nowTime}. Worked: ${workingHours}h (${finalAttendanceStatus}${overtimeHours > 0 ? `, OT: ${overtimeHours}h` : ''}, ${totalDistanceKm} km).`,
-      type: isFullDay ? 'success' : 'warning',
+      title: isAdminManual
+        ? 'Admin Verified & Closed Shift'
+        : (finalAttendanceStatus === 'Present' ? 'Shift Completed (Full Day)' : 'Shift Completed (Half Day)'),
+      desc: `${emp.name} (${cleanTargetId}) ${isAdminManual ? 'manually closed by Admin' : 'clocked out'} at ${nowTime}. Net Duty: ${workingHours}h${actualBreakMins > 0 ? ` (${actualBreakMins}m break deducted)` : ''} (${finalAttendanceStatus}${overtimeHours > 0 ? `, OT: ${overtimeHours}h` : ''}, ${totalDistanceKm} km).`,
+      type: finalAttendanceStatus === 'Present' ? 'success' : 'warning',
       category: 'attendance',
     });
 
     return updatedRecord;
+  };
+
+  const verifyAndManualPunchOut = async (attendanceIdOrEmpId, {
+    punchOutTime = '18:00',
+    date = null,
+    breakDeductionMins,
+    status,
+    verificationNotes = '',
+    remarks = '',
+  } = {}) => {
+    const list = attendanceRef.current || data.attendance || [];
+    const targetRec = list.find(
+      (a) => a.id === attendanceIdOrEmpId ||
+             (attendanceMatchesEmployee(a, attendanceIdOrEmpId) && (!date || a.date === date) && Boolean(a.punchIn))
+    );
+    if (!targetRec) {
+      throw new Error('Attendance record not found for Admin verification.');
+    }
+    const adminName = user?.name || user?.employeeId || 'Admin';
+    const noteText = verificationNotes || remarks || `Verified & manually punched out by ${adminName}`;
+    return checkOut(targetRec.employeeId, {
+      attendanceId: targetRec.id,
+      date: targetRec.date,
+      time: punchOutTime,
+      allowOverride: true,
+      isAdminManualPunchOut: true,
+      verifiedBy: adminName,
+      verificationNotes: noteText,
+      breakDeductionMins,
+      status,
+      remarks: noteText,
+    });
   };
 
   const addAttendanceRecord = async (attData) => {
@@ -2643,27 +2977,123 @@ export const WorkforceProvider = ({ children }) => {
     if (sanitizedFields.punchIn) sanitizedFields.punchIn = formatToIndian12Hr(sanitizedFields.punchIn);
     if (sanitizedFields.punchOut) sanitizedFields.punchOut = formatToIndian12Hr(sanitizedFields.punchOut);
 
-    setData((prev) => ({
-      ...prev,
-      attendance: prev.attendance.map((a) => (a.id === id ? { ...a, ...sanitizedFields } : a)),
-    }));
+    const refList = attendanceRef.current || [];
+    const refIdx = refList.findIndex((a) => a.id === id);
+    let updatedRec = null;
+    if (refIdx >= 0) {
+      updatedRec = { ...refList[refIdx], ...sanitizedFields };
+      const copy = [...refList];
+      copy[refIdx] = updatedRec;
+      attendanceRef.current = sanitizeAttendance(copy);
+    }
+
+    setData((prev) => {
+      const nextAttendance = prev.attendance.map((a) => {
+        if (a.id !== id) return a;
+        const merged = { ...a, ...sanitizedFields };
+        updatedRec = merged;
+        return merged;
+      });
+      return {
+        ...prev,
+        attendance: nextAttendance,
+      };
+    });
+
+    if (updatedRec) {
+      realtimeSync.publishAttendance(updatedRec);
+    }
 
     await Promise.race([
-      updateDocument(COLLECTIONS.ATTENDANCE, id, sanitizedFields).catch((err) => {
+      updateDocument(COLLECTIONS.ATTENDANCE, id, sanitizeForFirestore(sanitizedFields)).catch((err) => {
         console.warn(`Attendance update Firestore sync notice for ${id}:`, err?.message || err);
       }),
       new Promise((res) => setTimeout(res, 1500))
     ]);
 
     addAuditLog(`Updated Attendance (${id})`, 'Attendance', `Record parameters updated`);
+    return updatedRec;
+  };
+
+  const clearEmployeeRouteStops = async (employeeId, { stopNo = null, clearAll = false, keepPunchIn = false, date = null } = {}) => {
+    if (!employeeId) return null;
+    const targetDate = date || getLocalIstDateStr();
+    const canonicalEmpId = resolveCanonicalEmployeeId(employeeId);
+    const list = attendanceRef.current || data.attendance || [];
+    const targetRec = list.find((a) => {
+      const aDate = a.date || (a.createdAt ? getLocalIstDateStr(a.createdAt) : '');
+      return aDate === targetDate && attendanceMatchesEmployee(a, canonicalEmpId);
+    });
+
+    const resetTs = Date.now();
+    if (clearAll || stopNo === null || stopNo === undefined) {
+      deleteEmployeeRouteHistory(canonicalEmpId);
+      if (employeeId && String(employeeId).toUpperCase() !== canonicalEmpId) {
+        deleteEmployeeRouteHistory(String(employeeId));
+      }
+      try { nativeTracking.clearLocalTrail(canonicalEmpId); } catch {}
+    }
+
+    if (!targetRec) return null;
+
+    const existingTrail = Array.isArray(targetRec.routeTrail) ? [...targetRec.routeTrail] : [];
+    let nextTrail = [];
+    if (!clearAll && stopNo !== null && stopNo !== undefined) {
+      const filtered = existingTrail.filter((s, idx) => (s.stopNo ?? idx + 1) !== stopNo);
+      let cumulativeMeters = 0;
+      let prev = null;
+      nextTrail = filtered.map((stop, idx) => {
+        const lat = Number(stop.lat);
+        const lng = Number(stop.lng);
+        if (prev && Number.isFinite(lat) && Number.isFinite(lng)) {
+          cumulativeMeters += calculateDistanceMeters(prev.lat, prev.lng, lat, lng);
+        }
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+          prev = { lat, lng };
+        }
+        return {
+          ...stop,
+          stopNo: idx + 1,
+          distanceKm: Number((cumulativeMeters / 1000).toFixed(2)),
+        };
+      });
+    } else if (keepPunchIn) {
+      const punchInStop = existingTrail.find((s) => s && (s.category === 'Punch-In Location' || s.category === 'Punch In' || s.status === 'Punch-In Station'));
+      nextTrail = punchInStop ? [{ ...punchInStop, stopNo: 1, distanceKm: 0.0 }] : [];
+    }
+
+    const nextDistanceKm = nextTrail.length >= 2 ? Number(calculateAccurateRouteDistanceKm(nextTrail).toFixed(2)) : 0.0;
+    return updateAttendanceRecord(targetRec.id, {
+      routeTrail: nextTrail,
+      totalDistanceKm: nextDistanceKm,
+      routeResetAt: resetTs,
+    });
   };
 
   const deleteAttendanceRecord = async (id) => {
+    const existingList = attendanceRef.current || data.attendance || [];
+    const targetRec = existingList.find((a) => a.id === id);
+    const canonicalEmpId = targetRec ? resolveCanonicalEmployeeId(targetRec.employeeId || targetRec.id) : null;
+
     try {
       await removeDocument(COLLECTIONS.ATTENDANCE, id);
     } catch (err) {
       console.error(`Error deleting attendance record ${id}:`, err);
     }
+
+    if (canonicalEmpId) {
+      await removeDocument(COLLECTIONS.LIVE_LOCATIONS, canonicalEmpId).catch(() => {});
+      if (targetRec?.employeeId && targetRec.employeeId !== canonicalEmpId) {
+        await removeDocument(COLLECTIONS.LIVE_LOCATIONS, targetRec.employeeId).catch(() => {});
+      }
+      deleteEmployeeRouteHistory(canonicalEmpId);
+      if (targetRec?.employeeId && targetRec.employeeId !== canonicalEmpId) {
+        deleteEmployeeRouteHistory(targetRec.employeeId);
+      }
+      try { nativeTracking.clearLocalTrail(canonicalEmpId); } catch {}
+    }
+
+    attendanceRef.current = (attendanceRef.current || []).filter((a) => a.id !== id);
 
     setData((prev) => {
       const nextAttendance = prev.attendance.filter((a) => a.id !== id);
@@ -2680,16 +3110,21 @@ export const WorkforceProvider = ({ children }) => {
         attendance: nextAttendance,
       };
     });
-    addAuditLog(`Deleted Attendance (${id})`, 'Attendance', `Record removed`);
+    addAuditLog(`Deleted Attendance (${id})`, 'Attendance', `Record, live location & route history removed`);
   };
 
   /**
    * Continuous real-time location update for clocked-in personnel
-   * Appends GPS breadcrumbs into routeTrail and updates lastKnownLocation
+   * Keeps lastKnownLocation updating up to 150m accuracy; ONLY appends to routeTrail when accuracy <= 45m and dist >= max(50, accuracy * 1.5)
    */
   const updateLiveEmployeeLocation = async (employeeId, locationData, options = {}) => {
     if (!employeeId || !locationData || !locationData.lat || !locationData.lng) return;
     const canonicalEmpId = resolveCanonicalEmployeeId(employeeId);
+
+    const accMeters = Number(locationData.accuracy);
+    const effectiveAcc = Number.isFinite(accMeters) ? accMeters : 20;
+    // Reject ultra-coarse fixes (> 150m) even for live pin so indoor cell/Wi-Fi spikes don't teleport pin
+    if (effectiveAcc > 150) return;
 
     // Broadcast moving telemetry immediately across network (<50ms)
     if (!options.skipBroadcast) {
@@ -2712,20 +3147,18 @@ export const WorkforceProvider = ({ children }) => {
     const lastStop = existingTrail[existingTrail.length - 1];
     const dist = lastStop ? calculateDistanceMeters(lastStop.lat, lastStop.lng, locationData.lat, locationData.lng) : 999;
     const nowMs = locationData.timestamp ? (Date.parse(locationData.timestamp) || Date.now()) : Date.now();
-    const accMeters = Number(locationData.accuracy);
-    const hasAcc = Number.isFinite(accMeters) && accMeters > 0;
-    // Initial anchor accepts <= 250m accuracy; movement waypoints strictly require <= 80m accuracy
-    // and displacement greater than both 75m and 1.2x GPS accuracy error circle to avoid indoor jitter.
-    const isCoarseFix = hasAcc && (existingTrail.length === 0 ? accMeters > 250 : accMeters > 80);
-    const minMoveThresholdMeters = hasAcc ? Math.max(75, Math.round(accMeters * 1.2)) : 75;
+    const routeResetAtMs = parseFlexibleTimestampMs(target.routeResetAt);
+    const isPreResetPoint = routeResetAtMs > 0 && nowMs <= routeResetAtMs;
+    const isAccurateForTrail = effectiveAcc <= 45;
+    const minMovementMeters = Math.max(50, effectiveAcc * 1.5);
     const lastTs = lastStop ? resolveStopTimestampMs(lastStop, target.date || today) : 0;
     const secsSinceLast = lastTs > 0 ? Math.abs(nowMs - lastTs) / 1000 : 0;
     const isImpossibleJump = lastStop && (dist > 30000 || (dist > 500 && secsSinceLast > 0 && (dist / secsSinceLast) * 3.6 > 140));
 
     let newTrail = existingTrail;
     let trailChanged = false;
-    // Only append a new movement stop when moved beyond error-adjusted threshold and speed/jump is physically plausible
-    if (!isCoarseFix && !isImpossibleJump && (dist >= minMoveThresholdMeters || existingTrail.length === 0)) {
+    // ONLY append to routeTrail when accuracy <= 45m and dist >= max(50, accuracy * 1.5) (or initial empty trail)
+    if (!isPreResetPoint && isAccurateForTrail && !isImpossibleJump && (dist >= minMovementMeters || existingTrail.length === 0)) {
       const timeNow = getNowIndian12Hr(false);
       const prevKm = lastStop?.distanceKm || 0;
       const addKm = lastStop ? Number((dist / 1000).toFixed(2)) : 0;
@@ -2739,6 +3172,7 @@ export const WorkforceProvider = ({ children }) => {
         timestamp: locationData.timestamp || new Date(nowMs).toISOString(),
         lat: Number(locationData.lat),
         lng: Number(locationData.lng),
+        accuracy: effectiveAcc,
         status: 'Live',
         distanceKm: Number((prevKm + addKm).toFixed(2)),
         notes: 'Real-time GPS telemetry'
@@ -2874,7 +3308,7 @@ export const WorkforceProvider = ({ children }) => {
       const lastStop = existingTrail[existingTrail.length - 1];
       const dist = (lastStop && stopData.lat && stopData.lng) 
         ? calculateDistanceMeters(lastStop.lat, lastStop.lng, stopData.lat, stopData.lng) 
-        : 3500;
+        : 0;
 
       const prevKm = lastStop?.distanceKm || 0;
       const addKm = Number((dist / 1000).toFixed(1));
@@ -2976,34 +3410,38 @@ export const WorkforceProvider = ({ children }) => {
    * 4. DAILY WORK
    * ------------------------------------------------------------- */
   const submitDailyWork = async (workData) => {
-    const emp = data.employees.find(
-      (e) => e.id === workData.employeeId || 
-             e.employeeId === workData.employeeId || 
-             e.id?.toLowerCase() === workData.employeeId?.toLowerCase()
-    );
+    const emp = resolveEmployeeProfile(workData.employeeId);
     const targetDate = workData.date || getLocalIstDateStr();
-    const targetEmpId = (workData.employeeId || emp?.id || '').toString().trim().toUpperCase();
-    const canonicalEmpId = (emp?.employeeId || emp?.id || targetEmpId).toString().trim().toUpperCase();
+    const canonicalEmpId = resolveCanonicalEmployeeId(emp?.employeeId || emp?.id || workData.employeeId || '');
     const docId = `WRK-${targetDate.replace(/-/g, '')}-${canonicalEmpId.replace(/[^A-Z0-9_-]/g, '')}`;
 
     const existingIndex = (data.dailyWork || []).findIndex((w) => {
       const wDate = w.date;
-      const wEmpId = (w.employeeId || '').toString().trim().toUpperCase();
-      return (w.id === docId) || (wDate === targetDate && (wEmpId === canonicalEmpId || (emp && (wEmpId === (emp.employeeId || '').toUpperCase() || wEmpId === (emp.id || '').toUpperCase()))));
+      const wEmpId = resolveCanonicalEmployeeId(w.employeeId || '');
+      return (w.id === docId) || (wDate === targetDate && wEmpId === canonicalEmpId);
     });
 
     const newWork = {
       ...(existingIndex >= 0 ? data.dailyWork[existingIndex] : {}),
       id: existingIndex >= 0 ? (data.dailyWork[existingIndex].id || docId) : docId,
-      employeeId: workData.employeeId,
+      employeeId: canonicalEmpId || workData.employeeId,
       userId: user?.uid || user?.id || null,
       companyId: activeCompanyId,
       employeeName: emp?.name || workData.employeeName || workData.employeeId,
       date: targetDate,
       workDescription: workData.workDescription,
+      tasksCompleted: workData.tasksCompleted || workData.workDescription || '',
+      pendingNotes: workData.pendingNotes || '',
+      equipmentStatus: workData.equipmentStatus || 'Normal / All Clear',
+      attachmentUrl: workData.attachmentUrl || null,
+      attachmentName: workData.attachmentName || null,
+      breakMinutes: Number(workData.breakMinutes || 0),
+      vehicleNo: workData.vehicleNo ?? (existingIndex >= 0 ? data.dailyWork[existingIndex].vehicleNo : null),
+      tripsCount: workData.tripsCount ?? (existingIndex >= 0 ? data.dailyWork[existingIndex].tripsCount : null),
+      deliveredM3: workData.deliveredM3 ?? (existingIndex >= 0 ? data.dailyWork[existingIndex].deliveredM3 : null),
       department: emp?.department || workData.department || 'Operations',
       workType: workData.workType || 'Operational Duty',
-      hoursWorked: Number(workData.hoursWorked) || 8,
+      hoursWorked: workData.hoursWorked !== undefined ? Number(workData.hoursWorked) : 8,
       remarks: workData.remarks || '',
       status: workData.status || (existingIndex >= 0 ? data.dailyWork[existingIndex].status : 'Submitted'),
       supervisorRemarks: existingIndex >= 0 ? data.dailyWork[existingIndex].supervisorRemarks : null,
@@ -3012,17 +3450,20 @@ export const WorkforceProvider = ({ children }) => {
       updatedAt: new Date().toISOString(),
     };
 
-    // Authoritative Cloud Firestore persistence with resilient offline fallback (asynchronous non-blocking)
-    saveDocumentWithId(COLLECTIONS.DAILY_WORK, newWork.id, newWork).catch((fsErr) => {
-      console.warn('Firestore daily work sync notice (persisting locally):', fsErr.message);
-    });
+    // Authoritative Cloud Firestore persistence with bounded race
+    await Promise.race([
+      saveDocumentWithId(COLLECTIONS.DAILY_WORK, newWork.id, sanitizeForFirestore(newWork)).catch((fsErr) => {
+        console.warn('Firestore daily work sync notice (persisting locally):', fsErr.message);
+      }),
+      new Promise((res) => setTimeout(res, 1200))
+    ]);
 
     setData((prev) => {
       const prevList = prev.dailyWork || [];
       const pIdx = prevList.findIndex((w) => {
         const wDate = w.date;
-        const wEmpId = (w.employeeId || '').toString().trim().toUpperCase();
-        return (w.id === newWork.id) || (wDate === targetDate && (wEmpId === canonicalEmpId || (emp && (wEmpId === (emp.employeeId || '').toUpperCase() || wEmpId === (emp.id || '').toUpperCase()))));
+        const wEmpId = resolveCanonicalEmployeeId(w.employeeId || '');
+        return (w.id === newWork.id) || (wDate === targetDate && wEmpId === canonicalEmpId);
       });
       let updated;
       if (pIdx >= 0) {
@@ -4428,6 +4869,101 @@ export const WorkforceProvider = ({ children }) => {
     addAuditLog(`Updated HR Parameters`, 'Settings', 'Workforce & Attendance configuration updated');
   };
 
+  /* -------------------------------------------------------------
+   * 12. 9-HOUR MISSED PUNCH-OUT & PAST-DAY INCOMPLETE MONITOR
+   * ------------------------------------------------------------- */
+  const notifiedMissedPunchIdsRef = useRef(new Set());
+
+  useEffect(() => {
+    const checkOverdueShifts = () => {
+      const list = attendanceRef.current || [];
+      if (list.length === 0) return;
+
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const todayStr = getLocalIstDateStr(nowMs);
+      let notifiedStorage = {};
+      try {
+        notifiedStorage = JSON.parse(localStorage.getItem('rmc_missed_punch_notified_v1') || '{}');
+      } catch {}
+
+      const updatesToApply = [];
+
+      list.forEach((rec) => {
+        if (!rec || !rec.id || !rec.punchIn || rec.punchOut || rec.verifiedByAdmin) return;
+        const recDate = rec.date || (rec.createdAt ? getLocalIstDateStr(rec.createdAt) : '');
+        const isPastDate = Boolean(recDate && recDate < todayStr);
+        const punchInMs = resolveAttendancePunchInMs(rec);
+        const elapsedMs = punchInMs > 0 ? Math.max(0, nowMs - punchInMs) : 0;
+        const isNineHoursElapsed = elapsedMs >= 9 * 3600 * 1000;
+
+        if (!isPastDate && !isNineHoursElapsed) return;
+
+        const targetStatus = isPastDate ? 'Incomplete' : (rec.status || 'Present');
+        const targetCompletion = isPastDate
+          ? 'Incomplete - Missed Punch Out'
+          : '9h+ Elapsed — Punch-Out Pending';
+
+        const needsFlagUpdate =
+          !rec.incompleteFlag ||
+          !rec.isIncomplete ||
+          !rec.needsAdminVerification ||
+          (isPastDate && rec.status !== 'Incomplete');
+
+        if (needsFlagUpdate) {
+          const patch = {
+            incompleteFlag: true,
+            isIncomplete: true,
+            needsAdminVerification: true,
+            missedPunchOutAt: rec.missedPunchOutAt || nowIso,
+            reminderTriggeredAt: rec.reminderTriggeredAt || nowIso,
+            status: targetStatus,
+            completionStatus: targetCompletion,
+            ...(isPastDate ? { workingHours: rec.workingHours ?? 0 } : {}),
+            updatedAt: nowIso,
+          };
+          updatesToApply.push({ id: rec.id, patch, rec });
+        }
+
+        const notifKey = `${rec.id}_${isPastDate ? 'past' : '9h'}`;
+        if (!notifiedMissedPunchIdsRef.current.has(notifKey) && !notifiedStorage[notifKey]) {
+          notifiedMissedPunchIdsRef.current.add(notifKey);
+          notifiedStorage[notifKey] = nowIso;
+          try {
+            localStorage.setItem('rmc_missed_punch_notified_v1', JSON.stringify(notifiedStorage));
+          } catch {}
+
+          addNotification({
+            title: isPastDate ? 'Incomplete Shift — Missing Punch-Out' : '9-Hour Punch-Out Reminder & Flag',
+            desc: `${rec.employeeName || rec.employeeId} (${rec.employeeId}) punched in on ${recDate || todayStr} at ${formatToIndian12Hr(rec.punchIn)} without punching out. Admin verification & manual punch-out needed.`,
+            type: 'warning',
+            category: 'attendance',
+          });
+        }
+      });
+
+      if (updatesToApply.length > 0) {
+        const patchById = new Map(updatesToApply.map((u) => [u.id, u.patch]));
+        attendanceRef.current = (attendanceRef.current || []).map((a) =>
+          patchById.has(a.id) ? { ...a, ...patchById.get(a.id) } : a
+        );
+        setData((prev) => ({
+          ...prev,
+          attendance: (prev.attendance || []).map((a) =>
+            patchById.has(a.id) ? { ...a, ...patchById.get(a.id) } : a
+          ),
+        }));
+        updatesToApply.forEach(({ id, patch }) => {
+          updateDocument(COLLECTIONS.ATTENDANCE, id, sanitizeForFirestore(patch)).catch(() => {});
+        });
+      }
+    };
+
+    checkOverdueShifts();
+    const timer = setInterval(checkOverdueShifts, 60000);
+    return () => clearInterval(timer);
+  }, [data.attendance?.length, activeCompanyId]);
+
   const value = {
     // State
     companies,
@@ -4489,10 +5025,15 @@ export const WorkforceProvider = ({ children }) => {
     // Attendance Actions
     checkIn,
     checkOut,
+    startBreak,
+    resumeDuty,
+    endBreak,
+    verifyAndManualPunchOut,
     resetTodayAttendance,
     addAttendanceRecord,
     updateAttendanceRecord,
     deleteAttendanceRecord,
+    clearEmployeeRouteStops,
     requestAttendanceCorrection,
     updateLiveEmployeeLocation,
     recordVisitedLocation,

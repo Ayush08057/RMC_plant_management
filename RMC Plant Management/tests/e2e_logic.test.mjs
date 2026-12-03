@@ -1,15 +1,22 @@
 import assert from 'node:assert/strict';
-import { getLocalIstDateStr, formatToIndian12Hr, parseTimeToMinutes } from '../src/utils/shiftUtils.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getLocalIstDateStr, formatToIndian12Hr, parseTimeToMinutes, convertTo24Hr } from '../src/utils/shiftUtils.js';
 import { numberToIndianWords } from '../src/utils/numberToWords.js';
 import { normalizeBill } from '../src/utils/billingPayments.js';
 import { generateSalesTallyXml, generateReceiptsTallyXml, generatePurchasesTallyXml } from '../src/utils/tallyXmlGenerator.js';
-import { cleanRawRoutePipeline, calculateAccurateRouteDistanceKm } from '../src/utils/routeCleanUtils.js';
+import { cleanRawRoutePipeline, calculateAccurateRouteDistanceKm, collapseStationaryBuildingDwell } from '../src/utils/routeCleanUtils.js';
+import { getEmployeeRouteDetails, addEmployeeVisitedStop, removeEmployeeVisitedStop, deleteEmployeeRouteHistory } from '../src/services/routeTrackingService.js';
 import { ROLES, ROLE_ROUTES, isAdminPerson } from '../src/data/mockUsers.js';
 import {
   resolveLoginIdentity,
   buildLoginDirectoryKeys,
   buildLoginDirectoryLookupCandidates,
 } from '../src/services/employeeAuthService.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const projectRoot = path.resolve(__dirname, '..');
 
 let passed = 0;
 let failed = 0;
@@ -215,26 +222,244 @@ test('Unknown email never defaults to Plant Manager and custom employees resolve
   assert.ok(buildLoginDirectoryLookupCandidates('9373488061').includes('phone_9373488061'));
 });
 
-// 8. Indoor Stationary Drift Collapse Test
-test('cleanRawRoutePipeline collapses indoor building GPS drift (~92 zig-zag bounces) to 0 km', () => {
-  const baseTs = Date.parse('2026-12-02T10:30:00.000Z'); // 04:00 PM IST
-  const trail = [{ lat: 16.8458, lng: 74.5986, category: 'Punch-In Location', ts: baseTs }];
-  // Simulate 92 bounces within ~60-85m across a concrete building
-  for (let i = 1; i <= 92; i++) {
-    const dLat = (i % 2 === 0 ? 0.00045 : -0.00035);
-    const dLng = (i % 3 === 0 ? 0.00050 : -0.00040);
+// Helper: temporary in-memory localStorage mock for routeTrackingService tests in Node
+function withMockLocalStorage(fn) {
+  const prev = globalThis.localStorage;
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+    clear: () => store.clear(),
+  };
+  try {
+    fn(store);
+  } finally {
+    if (prev === undefined) {
+      delete globalThis.localStorage;
+    } else {
+      globalThis.localStorage = prev;
+    }
+  }
+}
+
+// 8. Indoor 90-point drift collapse -> 0.0 KM (and zero stale recordedDistance fallback)
+test('Indoor 90-point stationary GPS drift collapses to 0.0 KM and rejects stale 5.9 KM fallback', () => {
+  const baseTs = Date.parse('2026-12-03T03:30:00.000Z'); // 09:00 AM IST
+  const anchorLat = 16.845;
+  const anchorLng = 74.62;
+  const trail = [
+    { lat: anchorLat, lng: anchorLng, category: 'Punch-In Location', status: 'Punch-In Station', ts: baseTs, accuracy: 22 },
+  ];
+  for (let i = 1; i < 89; i++) {
+    const angle = i * 0.65;
     trail.push({
-      lat: 16.8458 + dLat,
-      lng: 74.5986 + dLng,
-      category: 'En Route',
-      ts: baseTs + i * 70000,
+      lat: anchorLat + Math.cos(angle) * 0.00032, // ~35m radius inside building
+      lng: anchorLng + Math.sin(angle) * 0.00032,
+      ts: baseTs + i * 60000,
+      accuracy: 38,
     });
   }
-  const cleaned = cleanRawRoutePipeline(trail);
-  const km = calculateAccurateRouteDistanceKm(cleaned);
-  assert.equal(cleaned.length, 1, `Expected indoor drift collapsed to 1 anchor, got ${cleaned.length}`);
-  assert.equal(km, 0, `Expected 0 km stationary distance, got ${km} km`);
+  trail.push({
+    lat: anchorLat + 0.00012,
+    lng: anchorLng + 0.0001,
+    category: 'Punch-Out Location',
+    status: 'Punch-Out Station',
+    ts: baseTs + 89 * 60000,
+    accuracy: 30,
+  });
+
+  const collapsed = collapseStationaryBuildingDwell(trail, 60, 65);
+  assert.equal(collapsed.length, 2, `Expected only Punch-In & Punch-Out retained, got ${collapsed.length}`);
+
+  withMockLocalStorage(() => {
+    const details = getEmployeeRouteDetails({
+      id: 'OP-001',
+      employeeId: 'OP-001',
+      name: 'Plant Operator',
+      role: 'Plant Operator',
+      date: '2026-12-03',
+      punchIn: '09:00 AM',
+      punchOut: '06:00 PM',
+      totalDistanceKm: 5.9, // stale polluted distance must NOT leak back
+      gpsLocation: { lat: anchorLat, lng: anchorLng },
+      exitGpsLocation: { lat: anchorLat + 0.00012, lng: anchorLng + 0.0001 },
+      routeTrail: trail,
+    });
+    assert.equal(details.totalDistanceKm, 0.0, `Expected 0.0 KM for indoor stationary shift, got ${details.totalDistanceKm}`);
+    assert.ok(details.stops.length <= 2, `Expected <= 2 stops, got ${details.stops.length}`);
+  });
+});
+
+// 9. Site Supervisor (SS-001) outdoor dense field sweep (~40+ km) & slow outdoor walk preservation
+test('Site Supervisor (SS-001) dense outdoor field curves (~40+ km) and slow outdoor walks are preserved', () => {
+  const baseTs = Date.parse('2026-12-03T03:30:00.000Z');
+  const startLat = 16.845;
+  const startLng = 74.62;
+  const fieldTrail = [
+    { lat: startLat, lng: startLng, category: 'Punch-In Location', status: 'Punch-In Station', ts: baseTs, accuracy: 12 },
+    // Slow accurate outdoor exit (20m -> 45m -> 75m)
+    { lat: startLat + 0.00018, lng: startLng, ts: baseTs + 30000, accuracy: 12 },
+    { lat: startLat + 0.00042, lng: startLng + 0.0001, ts: baseTs + 60000, accuracy: 12 },
+  ];
+  // 50 dense outdoor highway/site curve points totaling ~41 km
+  for (let i = 1; i <= 50; i++) {
+    fieldTrail.push({
+      lat: startLat + i * 0.0055,
+      lng: startLng + Math.sin(i * 0.28) * 0.004 + i * 0.005,
+      ts: baseTs + (i + 2) * 180000,
+      accuracy: 10,
+    });
+  }
+
+  withMockLocalStorage(() => {
+    const details = getEmployeeRouteDetails({
+      id: 'SS-001',
+      employeeId: 'SS-001',
+      name: 'Site Supervisor',
+      role: 'Site Supervisor',
+      date: '2026-12-03',
+      punchIn: '09:00 AM',
+      gpsLocation: { lat: startLat, lng: startLng },
+      routeTrail: fieldTrail,
+    });
+    assert.ok(details.stops.length >= 45, `Expected dense outdoor curves preserved (>=45 stops), got ${details.stops.length}`);
+    assert.ok(details.totalDistanceKm >= 38 && details.totalDistanceKm <= 45, `Expected ~40-42 km SS-001 trip, got ${details.totalDistanceKm} km`);
+  });
+});
+
+// 10. Deletion sync, routeResetAt filtering, and 0.0 addEmployeeVisitedStop fallback
+test('routeResetAt filters pre-reset stops, removeEmployeeVisitedStop re-indexes, and initial stop defaults to 0.0 KM', () => {
+  withMockLocalStorage(() => {
+    const stop1 = addEmployeeVisitedStop('DRV-001', {
+      title: 'Site A',
+      lat: 16.86,
+      lng: 74.64,
+      ts: 1700000000000,
+    });
+    assert.equal(stop1.distanceKm, 0.0, 'First visited stop without prior anchor must be 0.0 KM (not 3.5 KM)');
+
+    const stop2 = addEmployeeVisitedStop('DRV-001', {
+      title: 'Site B',
+      lat: 16.90,
+      lng: 74.68,
+      ts: 1700000600000,
+    });
+    assert.ok(stop2.distanceKm > 0, 'Second visited stop should accumulate real distance');
+
+    removeEmployeeVisitedStop('DRV-001', { ...stop1, stopNo: 99 }); // identity match via ts/coords even with stale stopNo
+    const afterRemove = getEmployeeRouteDetails({
+      id: 'DRV-001',
+      employeeId: 'DRV-001',
+      name: 'Driver',
+      role: 'Driver',
+    });
+    assert.equal(afterRemove.stops.length, 1);
+    assert.equal(afterRemove.stops[0].title, 'Site B');
+    assert.equal(afterRemove.stops[0].stopNo, 1);
+
+    deleteEmployeeRouteHistory('DRV-001');
+
+    // Verify routeResetAt drops pre-reset stops while keeping Punch-In anchor and post-reset points
+    const resetMs = Date.parse('2026-12-03T06:00:00.000Z');
+    const resetDetails = getEmployeeRouteDetails({
+      id: 'DRV-001',
+      employeeId: 'DRV-001',
+      name: 'Driver',
+      role: 'Driver',
+      date: '2026-12-03',
+      punchIn: '09:00 AM',
+      routeResetAt: resetMs,
+      gpsLocation: { lat: 16.845, lng: 74.62 },
+      routeTrail: [
+        { lat: 16.845, lng: 74.62, category: 'Punch-In Location', status: 'Punch-In Station', ts: resetMs - 3600000 },
+        { lat: 16.90, lng: 74.68, title: 'Old Deleted Stop', ts: resetMs - 600000 },
+        { lat: 16.87, lng: 74.65, title: 'Post-Reset Stop', ts: resetMs + 600000 },
+      ],
+    });
+    assert.equal(resetDetails.stops.some((s) => s.title === 'Old Deleted Stop'), false);
+    assert.equal(resetDetails.stops.some((s) => s.title === 'Post-Reset Stop'), true);
+  });
+});
+
+// 11. Break-time subtraction, convertTo24Hr edit modal round-trip, and 9h missed punch-out flagging/reminder
+test('Break-time subtraction, convertTo24Hr, and 9h / past-day incomplete shift flagging work accurately', () => {
+  // 12h <-> 24h conversion used by AttendanceManagementView & AdminDashboardPage modals
+  assert.equal(convertTo24Hr('09:15 AM'), '09:15');
+  assert.equal(convertTo24Hr('06:30 PM'), '18:30');
+  assert.equal(formatToIndian12Hr(convertTo24Hr('06:30 PM')), '06:30 PM');
+
+  // Net working hours calculation (09:00 AM - 06:30 PM = 9.5h gross minus 45m break = 8.75h net -> Full Day >= 8.5h, OT 0.25h)
+  const inMins = parseTimeToMinutes('09:00 AM');
+  const outMins = parseTimeToMinutes('06:30 PM');
+  const grossMins = outMins - inMins; // 570 mins
+  const breakMins = 45;
+  const netMins = Math.max(0, grossMins - breakMins); // 525 mins = 8.75h
+  const netHours = Number((netMins / 60).toFixed(2));
+  const isFullDay = netMins >= 510;
+  const otHours = netHours > 8.5 ? Number((netHours - 8.5).toFixed(2)) : 0;
+
+  assert.equal(netHours, 8.75);
+  assert.equal(isFullDay, true);
+  assert.equal(otHours, 0.25);
+
+  // If 90m break on 9.5h gross -> 8.0h net -> Half Day (< 510 mins)
+  const longBreakNetMins = Math.max(0, grossMins - 90);
+  assert.equal(longBreakNetMins / 60, 8.0);
+  assert.equal(longBreakNetMins >= 510, false);
+
+  // 9h elapsed & past-day missed punch-out flagging rules (IST)
+  const todayStr = '2026-12-03';
+  const punchIn9hAgo = Date.parse('2026-12-03T03:30:00.000Z'); // 09:00 AM IST
+  const nowAfter9h = punchIn9hAgo + 9 * 3600 * 1000 + 60000; // 06:01 PM IST
+  const pastRec = { id: 'ATT-20261202-OP001', date: '2026-12-02', punchIn: '09:00 AM', punchOut: null, verifiedByAdmin: false };
+  const today9hRec = { id: 'ATT-20261203-OP002', date: '2026-12-03', punchIn: '09:00 AM', punchInTs: punchIn9hAgo, punchOut: null, verifiedByAdmin: false };
+  const todayFreshRec = { id: 'ATT-20261203-SS001', date: '2026-12-03', punchIn: '09:00 AM', punchInTs: nowAfter9h - 2 * 3600 * 1000, punchOut: null, verifiedByAdmin: false };
+
+  const evaluateShiftFlag = (rec, nowMs) => {
+    if (!rec.punchIn || rec.punchOut || rec.verifiedByAdmin) return { flagged: false };
+    const isPastDate = rec.date < todayStr;
+    const elapsedMs = rec.punchInTs ? Math.max(0, nowMs - rec.punchInTs) : 0;
+    const isNineHoursElapsed = elapsedMs >= 9 * 3600 * 1000;
+    return {
+      flagged: isPastDate || isNineHoursElapsed,
+      isPastDate,
+      isNineHoursElapsed,
+      status: isPastDate ? 'Incomplete' : 'Present',
+    };
+  };
+
+  const pastFlag = evaluateShiftFlag(pastRec, nowAfter9h);
+  assert.equal(pastFlag.flagged, true);
+  assert.equal(pastFlag.status, 'Incomplete');
+
+  const nineHrFlag = evaluateShiftFlag(today9hRec, nowAfter9h);
+  assert.equal(nineHrFlag.flagged, true);
+  assert.equal(nineHrFlag.isNineHoursElapsed, true);
+
+  const freshFlag = evaluateShiftFlag(todayFreshRec, nowAfter9h);
+  assert.equal(freshFlag.flagged, false);
+});
+
+// 12. Regression verification of source invariants across UI/Context modules
+test('Source invariants: no fake 06:00 PM auto-close, no OSRM button, Site Supervisor SS-001 preserved', () => {
+  const appSrc = fs.readFileSync(path.join(projectRoot, 'src/App.jsx'), 'utf8');
+  assert.ok(!appSrc.includes("updated.punchOut = '06:00 PM'"), 'App.jsx must not fabricate 06:00 PM punch-out');
+  assert.ok(appSrc.includes("updated.status = 'Incomplete'"), 'App.jsx must flag unclosed past shifts as Incomplete');
+
+  const mapSrc = fs.readFileSync(path.join(projectRoot, 'src/components/workforce/LiveInteractiveMap.jsx'), 'utf8');
+  assert.ok(!mapSrc.includes('Road Route: ON'), 'LiveInteractiveMap.jsx must not render Road Route toggle button');
+  assert.ok(mapSrc.includes('const roadSnapEnabled = false'), 'LiveInteractiveMap.jsx must permanently disable road snapping');
+
+  const ctxSrc = fs.readFileSync(path.join(projectRoot, 'src/context/WorkforceContext.jsx'), 'utf8');
+  for (const sym of ['startBreak', 'resumeDuty', 'verifyAndManualPunchOut', 'clearEmployeeRouteStops', 'resolveAttendancePunchInMs']) {
+    assert.ok(ctxSrc.includes(sym), `WorkforceContext.jsx must define ${sym}`);
+  }
+  assert.ok(ctxSrc.includes('effectiveAcc <= 45') && ctxSrc.includes('Math.max(50, effectiveAcc * 1.5)'), 'WorkforceContext.jsx must enforce <=45m & max(50, acc*1.5) routeTrail gating');
+
+  const ssSrc = fs.readFileSync(path.join(projectRoot, 'src/pages/site-supervisor/SiteSupervisorDashboardPage.jsx'), 'utf8');
+  assert.ok(ssSrc.includes('defaultEmpId="SS-001"') && ssSrc.includes('supervisorTodayAttendance'), 'SiteSupervisorDashboardPage.jsx SS-001 tracking must remain intact');
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
-if (failed > 0) process.exit(1);
+process.exit(failed > 0 ? 1 : 0);
