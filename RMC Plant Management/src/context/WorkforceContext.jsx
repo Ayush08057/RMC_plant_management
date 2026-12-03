@@ -1803,8 +1803,15 @@ export const WorkforceProvider = ({ children }) => {
       }
       await removeDocument(COLLECTIONS.USERS, `USR-${cleanId}`).catch(() => {});
       await removeDocument(COLLECTIONS.USERS, cleanId).catch(() => {});
+      await removeDocument(COLLECTIONS.LIVE_LOCATIONS, cleanId).catch(() => {});
       if (empToDelete?.firebaseUid) {
         await removeDocument(COLLECTIONS.USERS, empToDelete.firebaseUid).catch(() => {});
+      }
+      const allUserDocs = await fetchCollection(COLLECTIONS.USERS).catch(() => []);
+      for (const uDoc of allUserDocs) {
+        if (uDoc?.id && ((uDoc.employeeId || '').toUpperCase() === cleanId || uDoc.id === `USR-${cleanId}`)) {
+          await removeDocument(COLLECTIONS.USERS, uDoc.id).catch(() => {});
+        }
       }
       if (empToDelete) {
         await removeEmployeeLoginDirectory(empToDelete).catch(() => {});
