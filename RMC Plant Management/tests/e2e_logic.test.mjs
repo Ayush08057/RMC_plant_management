@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { getLocalIstDateStr, formatToIndian12Hr, parseTimeToMinutes, convertTo24Hr } from '../src/utils/shiftUtils.js';
 import { numberToIndianWords } from '../src/utils/numberToWords.js';
@@ -468,6 +469,58 @@ test('Source invariants: no fake 06:00 PM auto-close, no OSRM button, Site Super
 
   const authSrc = fs.readFileSync(path.join(projectRoot, 'src/context/AuthContext.jsx'), 'utf8');
   assert.ok(authSrc.includes('const isAdminSession = Boolean(user?.isMasterAdmin || user?.role === ROLES.ADMIN)'), 'AuthContext.jsx must gate official role account sync to Admin sessions');
+});
+
+// 13. Strict Per-Employee Isolation & Legacy Official Alias Mapping
+test('Per-employee isolation: USR-DRV-001/USR-DV-001 -> DRV-001 while EMP-993/EMP-868 stay strictly isolated across all 5 roles', () => {
+  const ctxSrc = fs.readFileSync(path.join(projectRoot, 'src/context/WorkforceContext.jsx'), 'utf8');
+  const startIdx = ctxSrc.indexOf('const LEGACY_EMPLOYEE_ID_ALIASES');
+  const endIdx = ctxSrc.indexOf('function resolveStopTimestampMs');
+  assert.ok(startIdx !== -1 && endIdx > startIdx, 'WorkforceContext.jsx must expose LEGACY_EMPLOYEE_ID_ALIASES, resolveCanonicalEmployeeId, and attendanceMatchesEmployee');
+
+  const helperSlice = ctxSrc
+    .slice(startIdx, endIdx)
+    .replace(/export\s+function\s+/g, 'function ');
+  const sandbox = {};
+  vm.runInNewContext(`${helperSlice}\nthis.resolveCanonicalEmployeeId = resolveCanonicalEmployeeId;\nthis.attendanceMatchesEmployee = attendanceMatchesEmployee;`, sandbox);
+  const { resolveCanonicalEmployeeId, attendanceMatchesEmployee } = sandbox;
+
+  // Legacy official account aliases remain mapped cleanly
+  assert.equal(resolveCanonicalEmployeeId('USR-DRV-001'), 'DRV-001');
+  assert.equal(resolveCanonicalEmployeeId('USR-DV-001'), 'DRV-001');
+  assert.equal(resolveCanonicalEmployeeId('usr-ss-001'), 'SS-001');
+  assert.equal(resolveCanonicalEmployeeId('USR-DIS-001'), 'DIS-001');
+  assert.equal(resolveCanonicalEmployeeId('USR-QC-001'), 'QC-001');
+  assert.equal(resolveCanonicalEmployeeId('USR-ACC-001'), 'ACC-001');
+  assert.equal(resolveCanonicalEmployeeId('USR-PM-001'), 'PM-001');
+
+  // Custom staff sharing a role stay strictly separate
+  assert.equal(resolveCanonicalEmployeeId('EMP-993'), 'EMP-993');
+  assert.equal(resolveCanonicalEmployeeId('EMP-868'), 'EMP-868');
+
+  const emp993Rec = { id: 'ATT-20261203-EMP993', employeeId: 'EMP-993', role: 'Driver', punchIn: '11:28 AM' };
+  const emp868Rec = { id: 'ATT-20261203-EMP868', employeeId: 'EMP-868', role: 'Driver', punchIn: '09:10 AM' };
+  const drv001AliasRec = { id: 'ATT-20261203-DRV001', employeeId: 'USR-DRV-001', role: 'Driver', punchIn: '08:55 AM' };
+
+  assert.equal(attendanceMatchesEmployee(emp993Rec, 'EMP-993'), true);
+  assert.equal(attendanceMatchesEmployee(emp993Rec, 'DRV-001'), false);
+  assert.equal(attendanceMatchesEmployee(emp993Rec, 'EMP-868'), false);
+  assert.equal(attendanceMatchesEmployee(emp868Rec, 'DRV-001'), false);
+  assert.equal(attendanceMatchesEmployee(drv001AliasRec, 'DRV-001'), true);
+  assert.equal(attendanceMatchesEmployee(drv001AliasRec, 'EMP-993'), false);
+
+  // Assert AttendanceManagementView.jsx & AdminDashboardPage.jsx never collapse Driver/Supervisor/QC/Dispatcher/Accountant by role wildcard
+  const attViewSrc = fs.readFileSync(path.join(projectRoot, 'src/components/workforce/AttendanceManagementView.jsx'), 'utf8');
+  for (const legacyCollapse of ['isEmpDrv && isADrv', 'isEmpSupervisor && isASupervisor', 'isEmpQc && isAQc', 'isEmpDispatcher && isADispatcher', 'isEmpAcc && isAAcc']) {
+    assert.ok(!attViewSrc.includes(legacyCollapse), `AttendanceManagementView.jsx must not contain role wildcard collapse "${legacyCollapse}"`);
+  }
+  assert.ok(attViewSrc.includes('attendanceMatchesEmployee(a, cleanTargetId)'), 'AttendanceManagementView.jsx must match via attendanceMatchesEmployee');
+
+  const adminSrc = fs.readFileSync(path.join(projectRoot, 'src/pages/admin/AdminDashboardPage.jsx'), 'utf8');
+  for (const roleCheck of ["aRoleLower.includes('driver')", "aRoleLower.includes('supervisor')", "aRoleLower.includes('qc')", "aRoleLower.includes('dispatch')", "aRoleLower.includes('account')"]) {
+    assert.ok(!adminSrc.includes(roleCheck), `AdminDashboardPage.jsx must not contain role wildcard collapse "${roleCheck}"`);
+  }
+  assert.ok(adminSrc.includes('const empKey = resolveCanonicalEmployeeId(rawEmpId)'), 'AdminDashboardPage.jsx must key records via resolveCanonicalEmployeeId');
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
