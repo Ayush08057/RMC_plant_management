@@ -1302,6 +1302,8 @@ export const WorkforceProvider = ({ children }) => {
           plantLocation: newEmp.plant || 'Plant Unit #01',
           companyId: activeCompanyId,
           status: EMPLOYEE_STATUS.ACTIVE,
+          isApproved: true,
+          permissions: ['ROLE_ACCESS'],
           mustChangePassword: false,
           avatar: (newEmp.name || 'EM').substring(0, 2).toUpperCase(),
           createdAt: newEmp.joiningDate || new Date().toISOString(),
@@ -2187,7 +2189,7 @@ export const WorkforceProvider = ({ children }) => {
     }
 
     const actualPunchIn = options.time ? formatToIndian12Hr(options.time) : nowTime;
-    const authUid = auth.currentUser?.uid || user?.uid || user?.id || null;
+    const authUid = auth.currentUser?.uid || userRef.current?.uid || user?.uid || user?.firebaseUid || emp?.firebaseUid || null;
 
     let effectiveGps = options.gpsLocation || (existingIndex >= 0 ? data.attendance[existingIndex].gpsLocation : null);
     let effectiveGeofence = options.geofenceStatus || options.gpsLocation?.landmarkName || options.gpsLocation?.address || (options.gpsLocation ? 'Live GPS Verified' : 'Location Not Available');
@@ -2785,7 +2787,7 @@ export const WorkforceProvider = ({ children }) => {
       ? Number(computedDistanceKm.toFixed(2))
       : Number((isExistingPlausible ? existingDistanceKm : computedDistanceKm).toFixed(2));
 
-    const authUid = auth.currentUser?.uid || currentRecord.userId || user?.uid || user?.id || null;
+    const authUid = auth.currentUser?.uid || userRef.current?.uid || currentRecord.userId || user?.uid || user?.firebaseUid || null;
     const resolvedDutyReport = options.dutyReport || currentRecord.dutyReport || null;
     const isAdminManual = Boolean(options.isAdminManualPunchOut);
 

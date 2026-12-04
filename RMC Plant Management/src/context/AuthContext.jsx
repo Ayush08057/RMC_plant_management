@@ -112,9 +112,11 @@ export const AuthProvider = ({ children }) => {
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
-  // Auto-sync official role accounts & subscribe to users ONLY after Firebase Auth is established
+  // Sync official role accounts ONLY when an Admin is authenticated (prevents denied /users/* writes by regular staff)
   useEffect(() => {
     if (!firebaseAuthUid) return;
+    const isAdminSession = Boolean(user?.isMasterAdmin || user?.role === ROLES.ADMIN);
+    if (!isAdminSession) return;
 
     syncRoleAccountsToFirestore(OFFICIAL_ROLE_ACCOUNTS)
       .then((res) => {
@@ -125,6 +127,11 @@ export const AuthProvider = ({ children }) => {
       .catch((err) => {
         console.warn('Firebase role accounts sync notice:', err.message);
       });
+  }, [firebaseAuthUid, user?.role, user?.isMasterAdmin]);
+
+  // Subscribe to users directory once Firebase Auth is established
+  useEffect(() => {
+    if (!firebaseAuthUid) return;
 
     fetchCollection(COLLECTIONS.USERS)
       .then((cloudUsers) => {
@@ -232,7 +239,11 @@ export const AuthProvider = ({ children }) => {
                 companyId: normalizeCompanyId(safeAcc.companyId || localStorage.getItem('rmc_active_company_v1')),
                 status: safeAcc.status || EMPLOYEE_STATUS.ACTIVE,
               };
-              saveDocumentWithId(COLLECTIONS.USERS, firebaseUser.uid, profile).catch(() => {});
+              const restoreEmail = (firebaseUser.email || safeAcc.email || '').toLowerCase();
+              const isAdminRestore = restoreEmail === (SYSTEM_ADMIN.email || '').toLowerCase() || safeAcc.role === ROLES.ADMIN;
+              if (isAdminRestore) {
+                saveDocumentWithId(COLLECTIONS.USERS, firebaseUser.uid, profile).catch(() => {});
+              }
             }
           }
 
@@ -589,9 +600,11 @@ export const AuthProvider = ({ children }) => {
     const isOfflineMockSession = String(firebaseUser.uid || '').startsWith('EMP-');
     let authoritativeUser = resolved.user || {};
     let authoritativeRole = resolved.role;
+    let uidDocExists = false;
     if (!isOfflineMockSession) {
       const uidDoc = await fetchDocument(COLLECTIONS.USERS, firebaseUser.uid).catch(() => null);
       if (uidDoc) {
+        uidDocExists = true;
         if (uidDoc.status && uidDoc.status !== EMPLOYEE_STATUS.ACTIVE) {
           await signOut(auth).catch(() => {});
           setLoading(false);
@@ -651,12 +664,19 @@ export const AuthProvider = ({ children }) => {
       // ignore
     }
 
-    // Save/update verified user profile in Cloud Firestore under UID (without password)
+    // Save/update verified user profile in Cloud Firestore under UID (non-blocking, respecting Firestore rules)
     if (!isOfflineMockSession) {
-      await saveDocumentWithId(COLLECTIONS.USERS, firebaseUser.uid, {
-        ...sessionData,
-        syncedAt: new Date().toISOString(),
-      }).catch(() => {});
+      if (uidDocExists) {
+        updateDocument(COLLECTIONS.USERS, firebaseUser.uid, {
+          lastLoginAt: sessionData.lastLoginAt,
+          syncedAt: new Date().toISOString(),
+        }).catch(() => {});
+      } else if (isMaster) {
+        saveDocumentWithId(COLLECTIONS.USERS, firebaseUser.uid, {
+          ...sessionData,
+          syncedAt: new Date().toISOString(),
+        }).catch(() => {});
+      }
 
       try {
         if (typeof firebaseUser.getIdToken === 'function') {

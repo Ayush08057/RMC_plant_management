@@ -132,20 +132,16 @@ export default function AttendanceManagementView({
 
     (employees || []).forEach((e) => {
       if (!e || isDummyEmployee(e)) return;
-      let key = (e.employeeId || e.id || '').toString().trim().toUpperCase();
+      const key = resolveCanonicalEmployeeId(e.employeeId || e.id || '');
       if (!key) return;
-      if (key === 'USR-SS-001' || (e.role || '').toLowerCase().includes('supervisor')) key = 'SS-001';
-      if (key === 'USR-DIS-001' || (e.role || '').toLowerCase().includes('dispatch')) key = 'DIS-001';
       empMap.set(key, { ...e, id: key, employeeId: key });
     });
 
     // Ensure official role accounts are available as fallback without duplicating existing profiles
     (OFFICIAL_ROLE_ACCOUNTS || []).forEach((official) => {
       if (isAdminPerson(official)) return;
-      let offEmpId = (official.employeeId || official.id || '').toString().trim().toUpperCase();
-      if (offEmpId === 'USR-SS-001' || (official.role || '').toLowerCase().includes('supervisor')) offEmpId = 'SS-001';
-      if (offEmpId === 'USR-DIS-001' || (official.role || '').toLowerCase().includes('dispatch')) offEmpId = 'DIS-001';
-      const offId = (official.id || '').toString().trim().toUpperCase();
+      const offEmpId = resolveCanonicalEmployeeId(official.employeeId || official.id || '');
+      const offId = resolveCanonicalEmployeeId(official.id || '');
       const offEmail = (official.email || '').toString().trim().toLowerCase();
       const offName = (official.name || '').toString().trim().toLowerCase();
 
@@ -721,40 +717,19 @@ export default function AttendanceManagementView({
     return staffFiveRolesList.map((emp) => {
       const empId = (emp.id || '').toString().trim().toUpperCase();
       const empEmpId = (emp.employeeId || '').toString().trim().toUpperCase();
-      const empName = (emp.name || '').toString().trim().toLowerCase();
-      const cleanTargetId = empEmpId || empId;
-      const isEmpSupervisor = empId === 'SS-001' || empEmpId === 'SS-001' || empId === 'USR-SS-001' || (emp.role || '').toLowerCase().includes('supervisor');
+      const cleanTargetId = resolveCanonicalEmployeeId(empEmpId || empId);
 
-      // Strictly match attendance record for selectedDate (Day-to-day isolation)
+      // Strictly match attendance record for selectedDate per individual employee ID (never collapse by shared role)
       const record = (attendance || []).find((a) => {
-        const aId = (a.employeeId || a.id || '').toString().trim().toUpperCase();
-        const aName = (a.employeeName || '').toString().trim().toLowerCase();
         const aDate = a.date || (a.createdAt ? getLocalIstDateStr(a.createdAt) : '');
-        const isASupervisor = aId === 'SS-001' || aId === 'USR-SS-001' || aId.includes('SS') || (a.role || '').toLowerCase().includes('supervisor');
-        const isADispatcher = aId === 'DIS-001' || aId === 'USR-DIS-001' || aId.includes('DIS') || (a.role || '').toLowerCase().includes('dispatch');
-        const isEmpDispatcher = empId === 'DIS-001' || empEmpId === 'DIS-001' || empId === 'USR-DIS-001' || (emp.role || '').toLowerCase().includes('dispatch');
-        const isAQc = aId === 'QC-001' || aId === 'USR-QC-001' || aId.includes('QC') || (a.role || '').toLowerCase().includes('qc');
-        const isEmpQc = empId === 'QC-001' || empEmpId === 'QC-001' || empId === 'USR-QC-001' || (emp.role || '').toLowerCase().includes('qc');
-        const isAAcc = aId === 'ACC-001' || aId === 'USR-ACC-001' || aId.includes('ACC') || (a.role || '').toLowerCase().includes('account');
-        const isEmpAcc = empId === 'ACC-001' || empEmpId === 'ACC-001' || empId === 'USR-ACC-001' || (emp.role || '').toLowerCase().includes('account');
-        const isAPm = aId === 'PM-001' || aId === 'USR-PM-001' || aId.includes('PM') || (a.role || '').toLowerCase().includes('manager');
-        const isEmpPm = empId === 'PM-001' || empEmpId === 'PM-001' || empId === 'USR-PM-001' || (emp.role || '').toLowerCase().includes('manager');
-        const isADrv = aId === 'DRV-001' || aId === 'USR-DRV-001' || aId.includes('DRV') || (a.role || '').toLowerCase().includes('driver');
-        const isEmpDrv = empId === 'DRV-001' || empEmpId === 'DRV-001' || empId === 'USR-DRV-001' || (emp.role || '').toLowerCase().includes('driver');
-
-        const idMatches = (
-          aId === cleanTargetId || 
-          aId === empId || 
-          aId === empEmpId || 
-          (aName && empName && aName === empName) || 
-          (isEmpSupervisor && isASupervisor) ||
-          (isEmpDispatcher && isADispatcher) ||
-          (isEmpQc && isAQc) ||
-          (isEmpAcc && isAAcc) ||
-          (isEmpPm && isAPm) ||
-          (isEmpDrv && isADrv)
+        const idMatches = Boolean(
+          cleanTargetId && (
+            attendanceMatchesEmployee(a, cleanTargetId) ||
+            (empId && attendanceMatchesEmployee(a, empId)) ||
+            (empEmpId && attendanceMatchesEmployee(a, empEmpId))
+          )
         );
-        const dateMatches = (aDate === selectedDate || (a.createdAt && a.createdAt.startsWith(selectedDate)) || (a.id && a.id.includes(selectedDate.replace(/-/g, ''))));
+        const dateMatches = (aDate === selectedDate || (a.createdAt && getLocalIstDateStr(a.createdAt) === selectedDate) || (a.id && a.id.includes(selectedDate.replace(/-/g, ''))));
         return idMatches && dateMatches;
       }) || null;
 

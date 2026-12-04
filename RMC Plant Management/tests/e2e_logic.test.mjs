@@ -459,6 +459,15 @@ test('Source invariants: no fake 06:00 PM auto-close, no OSRM button, Site Super
 
   const ssSrc = fs.readFileSync(path.join(projectRoot, 'src/pages/site-supervisor/SiteSupervisorDashboardPage.jsx'), 'utf8');
   assert.ok(ssSrc.includes('defaultEmpId="SS-001"') && ssSrc.includes('supervisorTodayAttendance'), 'SiteSupervisorDashboardPage.jsx SS-001 tracking must remain intact');
+
+  const attViewSrc = fs.readFileSync(path.join(projectRoot, 'src/components/workforce/AttendanceManagementView.jsx'), 'utf8');
+  assert.ok(!attViewSrc.includes('isEmpDrv && isADrv'), 'AttendanceManagementView.jsx must not collapse distinct employees by shared role');
+
+  const adminSrc = fs.readFileSync(path.join(projectRoot, 'src/pages/admin/AdminDashboardPage.jsx'), 'utf8');
+  assert.ok(!adminSrc.includes("aRoleLower.includes('driver')"), 'AdminDashboardPage.jsx must not collapse distinct employees into DRV-001 by role');
+
+  const authSrc = fs.readFileSync(path.join(projectRoot, 'src/context/AuthContext.jsx'), 'utf8');
+  assert.ok(authSrc.includes('const isAdminSession = Boolean(user?.isMasterAdmin || user?.role === ROLES.ADMIN)'), 'AuthContext.jsx must gate official role account sync to Admin sessions');
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

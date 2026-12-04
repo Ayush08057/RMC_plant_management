@@ -48,7 +48,7 @@ import {
 } from 'lucide-react';
 import { MOCK_ADMIN_DATA } from '../../data/mockDashboardData';
 import { ROLES, OFFICIAL_ROLE_ACCOUNTS } from '../../data/mockUsers';
-import { useWorkforce, isDummyEmployee, resolveAttendancePunchInMs } from '../../context/WorkforceContext';
+import { useWorkforce, isDummyEmployee, resolveAttendancePunchInMs, resolveCanonicalEmployeeId } from '../../context/WorkforceContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { formatToIndian12Hr, getLocalIstDateStr, convertTo24Hr, parseTimeToMinutes } from '../../utils/shiftUtils';
 
@@ -245,16 +245,15 @@ export default function AdminDashboardPage() {
         if (match) recDate = `${match[1]}-${match[2]}-${match[3]}`;
       }
 
-      // Canonical employee key to guarantee strictly 1 record per staff member
-      let empKey = (a.employeeId || a.id || a.userId || '').toString().trim().toUpperCase();
-      const aRoleLower = (a.role || '').toLowerCase();
-      const aNameLower = (a.employeeName || a.name || '').toLowerCase();
-      if (empKey.includes('SS-001') || empKey.includes('SS001') || empKey.includes('SUP') || aRoleLower.includes('supervisor') || aNameLower.includes('supervisor')) empKey = 'SS-001';
-      else if (empKey.includes('DIS-001') || empKey.includes('DIS001') || empKey.includes('DISP') || aRoleLower.includes('dispatch') || aNameLower.includes('dispatch')) empKey = 'DIS-001';
-      else if (empKey.includes('PM-001') || empKey.includes('PM001') || aRoleLower.includes('plant manager') || aNameLower.includes('plant manager')) empKey = 'PM-001';
-      else if (empKey.includes('ACC-001') || empKey.includes('ACC001') || aRoleLower.includes('account') || aNameLower.includes('account')) empKey = 'ACC-001';
-      else if (empKey.includes('QC-001') || empKey.includes('QC001') || aRoleLower.includes('qc') || aNameLower.includes('quality')) empKey = 'QC-001';
-      else if (empKey.includes('DRV-001') || empKey.includes('DV-001') || empKey.includes('DRIVER') || aRoleLower.includes('driver') || aNameLower.includes('driver')) empKey = 'DRV-001';
+      // Strict canonical employee key per individual (preserves USR-*-001 aliases without collapsing custom staff sharing a role)
+      let rawEmpId = (a.employeeId || '').toString().trim().toUpperCase();
+      if (!rawEmpId && a.id && a.id.startsWith('ATT-')) {
+        rawEmpId = a.id.replace(/^ATT-\d{8}-/i, '');
+      }
+      if (!rawEmpId) {
+        rawEmpId = (a.id || a.userId || '').toString().trim().toUpperCase();
+      }
+      const empKey = resolveCanonicalEmployeeId(rawEmpId);
       if (!empKey) return;
 
       const isToday = (recDate === todayLocalDateStr || (a.createdAt && getLocalIstDateStr(a.createdAt) === todayLocalDateStr) || (a.id && a.id.includes(todayLocalDateStr.replace(/-/g, ''))));
