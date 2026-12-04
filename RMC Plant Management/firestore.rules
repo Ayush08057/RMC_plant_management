@@ -111,16 +111,7 @@ service cloud.firestore {
 
     function isOperationalStaff() {
       return isAuthenticated() && (
-        isAdmin() ||
-        isManager() ||
-        isHR() ||
-        isAccountant() ||
-        isQuality() ||
-        isDispatcher() ||
-        isDriver() ||
-        isSupervisor() ||
-        getUserRole() in ['Site Supervisor', 'Supervisor', 'Site Incharge', 'Operator'] ||
-        request.auth.token.email in [
+        (('email' in request.auth.token) && request.auth.token.email in [
           'sm@gmail.com',
           'smconcretech@gmail.com',
           'admin@sm.com',
@@ -139,6 +130,24 @@ service cloud.firestore {
           'driver@smconcretech.com',
           'supervisor@sm.com',
           'supervisor@smconcretech.com'
+        ]) ||
+        getUserRole() in [
+          'Admin',
+          'Plant Manager',
+          'Plant Incharge',
+          'Operator',
+          'Site Supervisor',
+          'Supervisor',
+          'Site Incharge',
+          'HR Manager',
+          'HR Executive',
+          'Accountant',
+          'Quality Incharge',
+          'Lab Assistant',
+          'QC Engineer',
+          'Dispatcher',
+          'Weighbridge Operator',
+          'Driver'
         ]
       );
     }
@@ -163,10 +172,11 @@ service cloud.firestore {
     // Multi-tenant company isolation
     function isSameCompany(targetCompanyId) {
       return isAuthenticated() && (
-        isAdmin() ||
-        request.auth.token.email in [
+        (('email' in request.auth.token) && request.auth.token.email in [
           'sm@gmail.com',
           'smconcretech@gmail.com',
+          'admin@sm.com',
+          'admin@smconcretech.com',
           'manager@sm.com',
           'manager@smconcretech.com',
           'operator@sm.com',
@@ -181,8 +191,8 @@ service cloud.firestore {
           'driver@smconcretech.com',
           'supervisor@sm.com',
           'supervisor@smconcretech.com'
-        ] ||
-        getUserRole() in ['Site Supervisor', 'Supervisor', 'Site Incharge'] ||
+        ]) ||
+        getUserRole() in ['Admin', 'Site Supervisor', 'Supervisor', 'Site Incharge'] ||
         targetCompanyId == getUserCompanyId() ||
         ((targetCompanyId == 'CMP-SM-001' || targetCompanyId == 'sm-concretech') &&
          (getUserCompanyId() == 'CMP-SM-001' || getUserCompanyId() == 'sm-concretech'))
@@ -665,24 +675,28 @@ service cloud.firestore {
     }
     match /attendance_sm-concretech/{attId} {
       allow read: if isSameCompany('sm-concretech') && (
+        (resource != null && request.auth.uid == resource.data.get('userId', '')) ||
         isOperationalStaff() ||
         isManager() ||
         isHR() ||
-        isOwner(resource.data.get('employeeId', '')) ||
-        isOwner(resource.data.get('userId', '')) ||
-        request.auth.uid == resource.data.get('userId', '')
+        (resource != null && (
+          isOwner(resource.data.get('employeeId', '')) ||
+          isOwner(resource.data.get('userId', ''))
+        ))
       );
       allow create: if isSameCompany('sm-concretech') && (
+        request.auth.uid == request.resource.data.get('userId', '') ||
         isOperationalStaff() ||
         isManager() ||
         isHR() ||
         isDriver() ||
         isSupervisor() ||
         isOwner(request.resource.data.get('employeeId', '')) ||
-        isOwner(request.resource.data.get('userId', '')) ||
-        request.auth.uid == request.resource.data.get('userId', '')
+        isOwner(request.resource.data.get('userId', ''))
       );
       allow update: if isSameCompany('sm-concretech') && (
+        request.auth.uid == resource.data.get('userId', '') ||
+        request.auth.uid == request.resource.data.get('userId', '') ||
         isOperationalStaff() ||
         isManager() ||
         isHR() ||
@@ -691,9 +705,7 @@ service cloud.firestore {
         isOwner(resource.data.get('employeeId', '')) ||
         isOwner(resource.data.get('userId', '')) ||
         isOwner(request.resource.data.get('employeeId', '')) ||
-        isOwner(request.resource.data.get('userId', '')) ||
-        request.auth.uid == resource.data.get('userId', '') ||
-        request.auth.uid == request.resource.data.get('userId', '')
+        isOwner(request.resource.data.get('userId', ''))
       );
       allow delete: if isAdmin();
     }
@@ -747,8 +759,23 @@ service cloud.firestore {
       allow delete: if isSameCompany('sm-concretech') && (isAdmin() || isManager() || isDispatcher());
     }
     match /liveLocations_sm-concretech/{empId} {
-      allow read: if isSameCompany('sm-concretech') && (isOperationalStaff() || isManager() || isHR() || isOwner(empId) || isOwner(resource.data.get('employeeId', '')) || request.auth.uid == resource.data.get('userId', ''));
-      allow create, update: if isSameCompany('sm-concretech') && (isOperationalStaff() || isManager() || isDriver() || isSupervisor() || isOwner(empId) || isOwner(request.resource.data.get('employeeId', '')) || request.auth.uid == request.resource.data.get('userId', ''));
+      allow read: if isSameCompany('sm-concretech') && (
+        (resource != null && request.auth.uid == resource.data.get('userId', '')) ||
+        isOperationalStaff() ||
+        isManager() ||
+        isHR() ||
+        isOwner(empId) ||
+        (resource != null && isOwner(resource.data.get('employeeId', '')))
+      );
+      allow create, update: if isSameCompany('sm-concretech') && (
+        request.auth.uid == request.resource.data.get('userId', '') ||
+        isOperationalStaff() ||
+        isManager() ||
+        isDriver() ||
+        isSupervisor() ||
+        isOwner(empId) ||
+        isOwner(request.resource.data.get('employeeId', ''))
+      );
       allow delete: if isAdmin();
     }
     match /plantSync_sm-concretech/{docId} {
@@ -988,20 +1015,22 @@ service cloud.firestore {
         isPartitionedBase(partitionCol, 'plantSync') ||
         isPartitionedBase(partitionCol, 'driverTrips') ||
         (isPartitionedBase(partitionCol, 'attendance') && (
+          (resource != null && request.auth.uid == resource.data.get('userId', '')) ||
           isOperationalStaff() ||
           isManager() ||
           isHR() ||
-          isOwner(resource.data.get('employeeId', '')) ||
-          isOwner(resource.data.get('userId', '')) ||
-          request.auth.uid == resource.data.get('userId', '')
+          (resource != null && (
+            isOwner(resource.data.get('employeeId', '')) ||
+            isOwner(resource.data.get('userId', ''))
+          ))
         )) ||
         (isPartitionedBase(partitionCol, 'liveLocations') && (
+          (resource != null && request.auth.uid == resource.data.get('userId', '')) ||
           isOperationalStaff() ||
           isManager() ||
           isHR() ||
           isOwner(docId) ||
-          isOwner(resource.data.get('employeeId', '')) ||
-          request.auth.uid == resource.data.get('userId', '')
+          (resource != null && isOwner(resource.data.get('employeeId', '')))
         )) ||
         (isPartitionedBase(partitionCol, 'leaves') && (
           isManager() ||
@@ -1046,23 +1075,23 @@ service cloud.firestore {
         isPartitionedBase(partitionCol, 'auditLogs') ||
         (isPartitionedBase(partitionCol, 'payrollRecords') && isAccountant()) ||
         (isPartitionedBase(partitionCol, 'attendance') && (
+          request.auth.uid == request.resource.data.get('userId', '') ||
           isOperationalStaff() ||
           isManager() ||
           isHR() ||
           isDriver() ||
           isSupervisor() ||
           isOwner(request.resource.data.get('employeeId', '')) ||
-          isOwner(request.resource.data.get('userId', '')) ||
-          request.auth.uid == request.resource.data.get('userId', '')
+          isOwner(request.resource.data.get('userId', ''))
         )) ||
         (isPartitionedBase(partitionCol, 'liveLocations') && (
+          request.auth.uid == request.resource.data.get('userId', '') ||
           isOperationalStaff() ||
           isManager() ||
           isDriver() ||
           isSupervisor() ||
           isOwner(docId) ||
-          isOwner(request.resource.data.get('employeeId', '')) ||
-          request.auth.uid == request.resource.data.get('userId', '')
+          isOwner(request.resource.data.get('employeeId', ''))
         )) ||
         (isPartitionedBase(partitionCol, 'leaves') && (
           isManager() || isHR() || isOwner(request.resource.data.employeeId) || isOwner(request.resource.data.userId)
@@ -1089,6 +1118,8 @@ service cloud.firestore {
         ((isPartitionedBase(partitionCol, 'advances') || isPartitionedBase(partitionCol, 'loans')) && (isAccountant() || isManager())) ||
         (isPartitionedBase(partitionCol, 'documents') && (isAdmin() || isHR())) ||
         (isPartitionedBase(partitionCol, 'attendance') && (
+          request.auth.uid == resource.data.get('userId', '') ||
+          request.auth.uid == request.resource.data.get('userId', '') ||
           isOperationalStaff() ||
           isManager() ||
           isHR() ||
@@ -1097,18 +1128,16 @@ service cloud.firestore {
           isOwner(resource.data.get('employeeId', '')) ||
           isOwner(resource.data.get('userId', '')) ||
           isOwner(request.resource.data.get('employeeId', '')) ||
-          isOwner(request.resource.data.get('userId', '')) ||
-          request.auth.uid == resource.data.get('userId', '') ||
-          request.auth.uid == request.resource.data.get('userId', '')
+          isOwner(request.resource.data.get('userId', ''))
         )) ||
         (isPartitionedBase(partitionCol, 'liveLocations') && (
+          request.auth.uid == request.resource.data.get('userId', '') ||
           isOperationalStaff() ||
           isManager() ||
           isDriver() ||
           isSupervisor() ||
           isOwner(docId) ||
-          isOwner(request.resource.data.get('employeeId', '')) ||
-          request.auth.uid == request.resource.data.get('userId', '')
+          isOwner(request.resource.data.get('employeeId', ''))
         ))
       );
 
