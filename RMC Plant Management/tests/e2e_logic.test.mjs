@@ -9,7 +9,7 @@ import { normalizeBill } from '../src/utils/billingPayments.js';
 import { generateSalesTallyXml, generateReceiptsTallyXml, generatePurchasesTallyXml } from '../src/utils/tallyXmlGenerator.js';
 import { cleanRawRoutePipeline, calculateAccurateRouteDistanceKm, collapseStationaryBuildingDwell } from '../src/utils/routeCleanUtils.js';
 import { getEmployeeRouteDetails, addEmployeeVisitedStop, removeEmployeeVisitedStop, deleteEmployeeRouteHistory } from '../src/services/routeTrackingService.js';
-import { ROLES, ROLE_ROUTES, isAdminPerson } from '../src/data/mockUsers.js';
+import { ROLES, ROLE_ROUTES, isAdminPerson, isDummyEmployee, OFFICIAL_ROLE_ACCOUNTS } from '../src/data/mockUsers.js';
 import {
   resolveLoginIdentity,
   buildLoginDirectoryKeys,
@@ -521,6 +521,32 @@ test('Per-employee isolation: USR-DRV-001/USR-DV-001 -> DRV-001 while EMP-993/EM
     assert.ok(!adminSrc.includes(roleCheck), `AdminDashboardPage.jsx must not contain role wildcard collapse "${roleCheck}"`);
   }
   assert.ok(adminSrc.includes('const empKey = resolveCanonicalEmployeeId(rawEmpId)'), 'AdminDashboardPage.jsx must key records via resolveCanonicalEmployeeId');
+});
+
+// 14. Test/Dummy Name Filtering vs Original Official Role Accounts
+test('isDummyEmployee purges test & legacy mock names while preserving all original role accounts and genuine staff', () => {
+  const cleanSrc = fs.readFileSync(path.join(projectRoot, 'src/components/workforce/CleanEmployeeLiveTracking.jsx'), 'utf8');
+  assert.ok(!cleanSrc.includes('getCachedStaffFallback'), 'CleanEmployeeLiveTracking.jsx must not read stale localStorage staff fallback');
+  assert.ok(cleanSrc.includes("'OP-001'"), 'CleanEmployeeLiveTracking.jsx must include OP-001 in allowed tracking IDs');
+
+  for (const acc of OFFICIAL_ROLE_ACCOUNTS.filter((a) => a.employeeId !== 'ADM-001')) {
+    assert.equal(isDummyEmployee(acc), false, `Original role account ${acc.name} (${acc.employeeId}) must never be filtered`);
+  }
+
+  // Genuine new HR employee with arbitrary ID (even if EMP-868) must be kept when name/email are real
+  assert.equal(isDummyEmployee({ id: 'EMP-868', employeeId: 'EMP-868', name: 'Suresh Kulkarni', email: 'suresh.kulkarni@smconcretech.com', role: 'Driver' }), false);
+
+  // QA test & legacy mock names from screenshot must be purged
+  for (const fake of [
+    { id: 'EMP-868', name: 'ABC', role: 'Driver' },
+    { id: 'EMP-993', name: 'QA Punch Tester', username: 'qapunch993', email: 'qapunch993@smconcretech.com', role: 'Driver' },
+    { id: 'EMP-992', name: 'QA Test Driver', username: 'qadriver992', email: 'qadriver992@smconcretech.com', role: 'Driver' },
+    { id: 'EMP-DRI-001', name: 'Ramesh Shinde (Mixer Driver)', role: 'Driver' },
+    { id: 'EMP-909', name: 'Snehalata Ligade', email: 'snehalataligade@gmail.com', role: 'Site Supervisor' },
+    { id: 'EMP-SUP-001', name: 'Snehalata Ligade (Site Supervisor)', role: 'Site Supervisor' },
+  ]) {
+    assert.equal(isDummyEmployee(fake), true, `Test/legacy entry "${fake.name}" must be purged by isDummyEmployee`);
+  }
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

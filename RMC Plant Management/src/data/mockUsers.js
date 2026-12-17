@@ -59,7 +59,8 @@ export function isDummyEmployee(e) {
   if (e.isMock === true || e.isDummy === true) return true;
 
   const nameLower = String(e.name || e.employeeName || e.displayName || '').toLowerCase().trim();
-  const emailLower = String(e.email || e.secondaryEmail || '').toLowerCase().trim();
+  const emailLower = String(e.email || e.secondaryEmail || e.authEmail || '').toLowerCase().trim();
+  const usernameLower = String(e.username || '').toLowerCase().trim();
   const idUpper = String(e.id || e.employeeId || e.userId || '').toUpperCase().trim();
 
   // Executive accounts (Root Admin, Owner / Director) are console accounts, not workforce field employees
@@ -80,7 +81,12 @@ export function isDummyEmployee(e) {
     return true;
   }
 
-  // Explicit dummy/mock person names to purge
+  // Exact standalone placeholder name check (e.g. "ABC" or "ABC (EMP-868)")
+  if (nameLower === 'abc' || /^abc\s*(\(|$)/.test(nameLower)) {
+    return true;
+  }
+
+  // Explicit dummy/mock & QA test person names to purge
   const dummyNames = [
     'ayush',
     'aayush',
@@ -91,6 +97,13 @@ export function isDummyEmployee(e) {
     'prajakta',
     'mukta',
     'pranav',
+    'ramesh shinde',
+    'snehalata ligade',
+    'snehalata',
+    'qa punch',
+    'qa test',
+    'punch tester',
+    'test driver',
     'dummy',
     'test employee'
   ];
@@ -99,7 +112,7 @@ export function isDummyEmployee(e) {
     return true;
   }
 
-  // Explicit dummy emails to purge
+  // Explicit dummy/QA test emails and usernames to purge
   const dummyEmails = [
     'ayush',
     'aayush',
@@ -110,12 +123,16 @@ export function isDummyEmployee(e) {
     'prajakta',
     'mukta',
     'pranav',
+    'snehalataligade',
+    'qapunch',
+    'qadriver',
     'abc@gmail.com',
     'test@',
-    'dummy@'
+    'dummy@',
+    '@example.com'
   ];
 
-  if (dummyEmails.some((t) => emailLower.includes(t))) {
+  if (dummyEmails.some((t) => emailLower.includes(t) || usernameLower.includes(t))) {
     return true;
   }
 
