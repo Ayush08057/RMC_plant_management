@@ -36,6 +36,7 @@ import {
   FileBarChart,
   ClipboardList,
   Factory,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -197,20 +198,11 @@ export default function Sidebar({ isOpen, isCollapsed = false, onClose, onToggle
       case ROLES.PLANT_INCHARGE:
         return [
           { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-          ...(plantOpsGroup ? [plantOpsGroup] : []),
-          { 
-            id: 'employees_group', 
-            label: 'Employees', 
-            icon: Users,
-            children: [
-              { id: 'employees', label: 'Plant Crew', icon: Users },
-              { id: 'attendance', label: 'Attendance', icon: Clock },
-              { id: 'shifts', label: 'Shift Roster', icon: Calendar },
-            ]
-          },
-          { id: 'daily-work', label: 'Daily Work', icon: Gauge },
-          { id: 'leaves', label: 'Leave Reviews', icon: FileCheck2 },
-          { id: 'reports', label: 'Crew & HR Reports', icon: FileText },
+          { id: 'pm-diesel', label: 'Diesel Planning', icon: Fuel },
+          { id: 'pm-concrete', label: 'Concrete Planning', icon: Layers },
+          { id: 'pm-material', label: 'Material Purchase', icon: Package },
+          { id: 'pm-maintenance', label: 'Maintenance', icon: Wrench },
+          { id: 'pm-reports', label: 'Daily Reports', icon: FileBarChart },
         ];
 
       case ROLES.OPERATOR:

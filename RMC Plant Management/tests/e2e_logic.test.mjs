@@ -11,6 +11,17 @@ import { cleanRawRoutePipeline, calculateAccurateRouteDistanceKm, collapseStatio
 import { getEmployeeRouteDetails, addEmployeeVisitedStop, removeEmployeeVisitedStop, deleteEmployeeRouteHistory } from '../src/services/routeTrackingService.js';
 import { ROLES, ROLE_ROUTES, isAdminPerson, isDummyEmployee, OFFICIAL_ROLE_ACCOUNTS } from '../src/data/mockUsers.js';
 import {
+  PM_STORES,
+  computePmDashboardMetrics,
+  buildDailyConcreteReport,
+  filterPmRecordsByDate,
+  validateDieselEntry,
+  validateActualConcreteEntry,
+  validateOnSlipConcreteEntry,
+  validateMaterialPurchaseEntry,
+  validateMaintenanceEntry,
+} from '../src/utils/plantManagerUtils.js';
+import {
   resolveLoginIdentity,
   buildLoginDirectoryKeys,
   buildLoginDirectoryLookupCandidates,
@@ -547,6 +558,79 @@ test('isDummyEmployee purges test & legacy mock names while preserving all origi
   ]) {
     assert.equal(isDummyEmployee(fake), true, `Test/legacy entry "${fake.name}" must be purged by isDummyEmployee`);
   }
+});
+
+// 15. Plant Manager Module Logic, Concrete Separation, Daily Report Aggregation & Navigation Invariants
+test('Plant Manager module keeps Actual/On Slip separate, validates all 5 forms, and isolates PM navigation', () => {
+  // Separate store keys
+  assert.notEqual(PM_STORES.CONCRETE_ACTUAL.docKey, PM_STORES.CONCRETE_ONSLIP.docKey);
+  assert.notEqual(PM_STORES.CONCRETE_ACTUAL.localKey, PM_STORES.CONCRETE_ONSLIP.localKey);
+
+  // Validation checks
+  assert.ok(validateDieselEntry({ date: '2026-12-22', vehicleType: 'Transit Mixer', vehicleNo: '', dieselQty: 50 }));
+  assert.equal(validateDieselEntry({ date: '2026-12-22', vehicleType: 'Transit Mixer', vehicleNo: 'MH-10-CR-1212', dieselQty: 60, dayOutDiesel: 45 }), null);
+  assert.equal(validateActualConcreteEntry({ date: '2026-12-22', concreteGrade: 'M25', cementQty: 2160, flyAshQty: 360, waterQty: 990, admixtureQty: 18, concreteQty: 6 }), null);
+  assert.equal(validateOnSlipConcreteEntry({ date: '2026-12-22', concreteGrade: 'M25', cementQty: 2200, concreteQty: 6.5 }), null);
+  assert.equal(validateMaterialPurchaseEntry({ date: '2026-12-22', materialName: 'Cement', vendorName: 'UltraTech', receivedQty: 25, unit: 'MT', billNo: 'BILL-101' }), null);
+  assert.equal(validateMaintenanceEntry({ date: '2026-12-22', machineName: 'Batching Mixer Unit', problemDescription: 'Seal leak', maintenanceWork: 'Replaced seal', expense: 1500, status: 'Pending' }), null);
+
+  // Date filter + Dashboard KPI summary
+  const diesel = [
+    { id: 'D1', date: '2026-12-22', vehicleType: 'Transit Mixer', vehicleNo: 'MH-10-1', dieselQty: 60, dayOutDiesel: 40 },
+    { id: 'D2', date: '2026-12-21', vehicleType: 'Wheel Loader', vehicleNo: 'WL-1', dieselQty: 30, dayOutDiesel: 20 },
+  ];
+  assert.equal(filterPmRecordsByDate(diesel, '2026-12-22').length, 1);
+
+  const actual = [
+    { id: 'A1', date: '2026-12-22', partyName: 'Kulkarni Builders', concreteGrade: 'M25', cementQty: 2160, flyAshQty: 360, waterQty: 990, admixtureQty: 18, concreteQty: 6 },
+    { id: 'A2', date: '2026-12-22', partyName: 'Patil Infra', concreteGrade: 'M30', cementQty: 1950, flyAshQty: 350, waterQty: 800, admixtureQty: 17.5, concreteQty: 5 },
+  ];
+  const onSlip = [
+    { id: 'S1', date: '2026-12-22', partyName: 'Kulkarni Builders', concreteGrade: 'M25', cementQty: 2250, concreteQty: 6.5 },
+  ];
+  const materials = [
+    { id: 'M1', date: '2026-12-22', materialName: 'Cement', vendorName: 'UltraTech', receivedQty: 20, unit: 'MT', billNo: 'B-1' },
+  ];
+  const maintenance = [
+    { id: 'MN1', date: '2026-12-22', machineName: 'Batching Mixer Unit', problemDescription: 'Belt wear', maintenanceWork: 'Aligned', expense: 900, status: 'Pending' },
+    { id: 'MN2', date: '2026-12-22', machineName: 'DG Set', problemDescription: 'Filter', maintenanceWork: 'Changed', expense: 500, status: 'Completed' },
+  ];
+
+  const kpi = computePmDashboardMetrics({
+    dieselEntries: diesel,
+    actualConcrete: actual,
+    onSlipConcrete: onSlip,
+    materialPurchases: materials,
+    maintenanceLogs: maintenance,
+    targetDate: '2026-12-22',
+  });
+  assert.equal(kpi.todayDieselLitres, 60);
+  assert.equal(kpi.todayActualM3, 11);
+  assert.equal(kpi.todayOnSlipM3, 6.5);
+  assert.equal(kpi.todayMaterialCount, 1);
+  assert.equal(kpi.pendingMaintenanceCount, 1);
+
+  // Daily Concrete Report totals, grade-wise, and party-wise checks
+  const rep = buildDailyConcreteReport({ actualEntries: actual, onSlipEntries: onSlip, selectedDate: '2026-12-22' });
+  assert.equal(rep.totalActualM3, 11);
+  assert.equal(rep.totalOnSlipM3, 6.5);
+  assert.equal(rep.gradeSummary.length, 2);
+  assert.equal(rep.partySummary.length, 2);
+  const kulkarni = rep.rows.find((r) => r.partyName === 'Kulkarni Builders' && r.concreteGrade === 'M25');
+  assert.equal(kulkarni.actualQty, 6);
+  assert.equal(kulkarni.onSlipQty, 6.5);
+
+  // PlantManagerDashboardPage & Sidebar invariants
+  const pmSrc = fs.readFileSync(path.join(projectRoot, 'src/pages/plant-manager/PlantManagerDashboardPage.jsx'), 'utf8');
+  for (const sym of ['pm-diesel', 'pm-concrete', 'pm-material', 'pm-maintenance', 'pm-reports']) {
+    assert.ok(pmSrc.includes(sym), `PlantManagerDashboardPage.jsx must wire ${sym}`);
+  }
+  assert.ok(!pmSrc.includes('SimplePlantManagerHome'), 'PlantManagerDashboardPage.jsx must remove old SimplePlantManagerHome');
+  assert.ok(!pmSrc.includes('BillingManagementView'), 'PlantManagerDashboardPage.jsx must remove legacy Billing tab from Plant Manager');
+
+  const sidebarSrc = fs.readFileSync(path.join(projectRoot, 'src/components/dashboard/Sidebar.jsx'), 'utf8');
+  assert.ok(sidebarSrc.includes("id: 'pm-diesel'") && sidebarSrc.includes("id: 'pm-maintenance'"), 'Sidebar.jsx must expose clean Plant Manager navigation');
+  assert.ok(sidebarSrc.includes('case ROLES.OPERATOR:') && sidebarSrc.includes('case ROLES.ADMIN:'), 'Sidebar.jsx must preserve Admin and Operator navigation');
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

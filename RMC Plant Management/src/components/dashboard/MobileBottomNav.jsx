@@ -9,7 +9,9 @@ import {
   Navigation, 
   ClipboardList, 
   FlaskConical, 
-  Layers 
+  Layers,
+  Fuel,
+  FileBarChart
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { ROLES } from '../../data/mockUsers';
@@ -33,10 +35,10 @@ function getRoleBottomNavItems(role) {
     case ROLES.PLANT_INCHARGE:
       return [
         { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-        { id: 'batching-sheets', label: 'Batching', icon: ClipboardList },
-        { id: 'delivery-challans', label: 'Challans', icon: Truck },
-        { id: 'attendance', label: 'Attendance', icon: Clock },
-        { id: 'employees', label: 'Crew', icon: Users },
+        { id: 'pm-diesel', label: 'Diesel', icon: Fuel },
+        { id: 'pm-concrete', label: 'Concrete', icon: Layers },
+        { id: 'pm-material', label: 'Material', icon: ClipboardList },
+        { id: 'pm-reports', label: 'Reports', icon: FileBarChart },
       ];
 
     case ROLES.OPERATOR:
