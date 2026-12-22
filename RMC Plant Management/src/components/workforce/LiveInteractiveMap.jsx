@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { isAdminPerson } from '../../data/mockUsers';
+import { buildHybridRoadAlignedPath } from '../../services/roadSnapService';
 
 // Sangli Plant HQ anchor
 const SANGLI_PLANT_HQ = { lat: 16.8450, lng: 74.6200, name: 'SM Concrete Plant HQ, Tanang' };
@@ -227,9 +228,11 @@ export default function LiveInteractiveMap({
   const [inputApiKey, setInputApiKey] = useState(leafletApiKey);
   const [keySavedToast, setKeySavedToast] = useState(false);
   // Permanently false so true hardware GPS path renders cleanly without artificial OSRM street loops
+  // while sparse long-distance gaps (> 500m) automatically align to real highways via buildHybridRoadAlignedPath
   const roadSnapEnabled = false;
   const snappedRouteState = null;
   const snappedLiveGps = null;
+  const [hybridRouteState, setHybridRouteState] = useState({ key: '', coords: null });
   const hasFittedRef = useRef(false);
 
   // Validate active target (strictly non-admin)
@@ -263,6 +266,31 @@ export default function LiveInteractiveMap({
   const displayLat = isLiveSnapped ? Number(snappedLiveGps.lat) : targetLat;
   const displayLng = isLiveSnapped ? Number(snappedLiveGps.lng) : targetLng;
   const hasLiveCoords = !hasPunchOut && validTarget && Number.isFinite(displayLat) && Number.isFinite(displayLng) && displayLat !== 0 && displayLng !== 0;
+
+  // Build canonical ordered GPS point list & signature for sparse-gap road alignment
+  const canonicalRawPoints = React.useMemo(() => {
+    const pts = [];
+    const appendPt = (ptLat, ptLng) => {
+      if (!Number.isFinite(ptLat) || !Number.isFinite(ptLng) || ptLat === 0 || ptLng === 0) return;
+      const prev = pts[pts.length - 1];
+      if (!prev || Math.abs(prev[0] - ptLat) > 0.00001 || Math.abs(prev[1] - ptLng) > 0.00001) {
+        pts.push([ptLat, ptLng]);
+      }
+    };
+    if (hasPunchIn) appendPt(punchInLat, punchInLng);
+    stops.forEach((s) => appendPt(Number(s?.lat), Number(s?.lng)));
+    if (hasPunchOut) {
+      appendPt(punchOutLat, punchOutLng);
+    } else if (hasLiveCoords) {
+      appendPt(displayLat, displayLng);
+    }
+    return pts;
+  }, [hasPunchIn, punchInLat, punchInLng, stops, hasPunchOut, punchOutLat, punchOutLng, hasLiveCoords, displayLat, displayLng]);
+
+  const rawRouteKey = React.useMemo(
+    () => `${currentTargetId}::${canonicalRawPoints.map((p) => `${p[0].toFixed(4)},${p[1].toFixed(4)}`).join(';')}`,
+    [currentTargetId, canonicalRawPoints]
+  );
 
   const userInteractedRef = useRef(false);
 
@@ -454,7 +482,27 @@ export default function LiveInteractiveMap({
     return () => timers.forEach(clearTimeout);
   }, [isFullWidth, isFullscreen]);
 
-  // Road snapping permanently disabled: render authentic hardware GPS path without OSRM street loops
+  // Align sparse highway gaps (> 500m) along real roads without touching dense GPS trails or stationary indoor pins
+  useEffect(() => {
+    if (canonicalRawPoints.length < 2) {
+      setHybridRouteState((prev) => (prev.key === '' ? prev : { key: '', coords: null }));
+      return undefined;
+    }
+
+    let cancelled = false;
+    buildHybridRoadAlignedPath(canonicalRawPoints).then((res) => {
+      if (cancelled) return;
+      if (res && res.usedGapSnapping && Array.isArray(res.coords) && res.coords.length > 1) {
+        setHybridRouteState({ key: rawRouteKey, coords: res.coords });
+      } else {
+        setHybridRouteState({ key: rawRouteKey, coords: null });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [canonicalRawPoints, rawRouteKey]);
 
   // Draw clean map markers & route with smooth persistent live-pin updates (zero flicker):
   // - Before Punch-Out: ONLY clean Punch-In anchor + pulsing teardrop Employee Live Pointer
@@ -568,15 +616,24 @@ export default function LiveInteractiveMap({
       appendPointIfDistinct(displayLat, displayLng);
     }
 
-    // 1. Draw the complete travelled route line using clean hardware GPS path
+    // 1. Draw the complete travelled route line using clean hardware GPS path (aligning sparse >500m gaps to real roads)
     const shouldDrawTrail = rawLatLngs.length > 1;
     let drawnPolylineCoords = rawLatLngs;
     if (shouldDrawTrail) {
-      const isRoadSnapped = Boolean(roadSnapEnabled && snappedRouteState && snappedRouteState.snapped && snappedRouteState.coords.length > 1);
-      const isDistantSparse = rawLatLngs.length === 2 && getDistanceMeters(rawLatLngs[0][0], rawLatLngs[0][1], rawLatLngs[1][0], rawLatLngs[1][1]) > 2000;
+      const isRoadSnapped = Boolean(
+        (roadSnapEnabled && snappedRouteState && snappedRouteState.snapped && snappedRouteState.coords.length > 1) ||
+        (hybridRouteState?.key === rawRouteKey && Array.isArray(hybridRouteState.coords) && hybridRouteState.coords.length > 1)
+      );
+      const isDistantSparsePending =
+        rawLatLngs.length === 2 &&
+        getDistanceMeters(rawLatLngs[0][0], rawLatLngs[0][1], rawLatLngs[1][0], rawLatLngs[1][1]) > 2000 &&
+        hybridRouteState?.key !== rawRouteKey;
 
-      if (!roadSnapEnabled || isRoadSnapped || !isDistantSparse) {
-        const activePolylineCoords = isRoadSnapped ? snappedRouteState.coords : rawLatLngs;
+      if (!isDistantSparsePending) {
+        const activePolylineCoords =
+          hybridRouteState?.key === rawRouteKey && Array.isArray(hybridRouteState.coords) && hybridRouteState.coords.length > 1
+            ? hybridRouteState.coords
+            : (isRoadSnapped && snappedRouteState ? snappedRouteState.coords : rawLatLngs);
         drawnPolylineCoords = activePolylineCoords;
         drawnPolylineCoordsRef.current = activePolylineCoords;
 
@@ -929,7 +986,7 @@ export default function LiveInteractiveMap({
       }
     }
 
-  }, [mapReady, isShiftConcluded, validTarget?.id, validTarget?.lat, validTarget?.lng, validTarget?.punchIn, validTarget?.punchOut, validTarget?.accuracy, validTarget?.geofenceStatus, stops, mapRouteMode, roadSnapEnabled, snappedRouteState, snappedLiveGps, totalKm]);
+  }, [mapReady, isShiftConcluded, validTarget?.id, validTarget?.lat, validTarget?.lng, validTarget?.punchIn, validTarget?.punchOut, validTarget?.accuracy, validTarget?.geofenceStatus, stops, mapRouteMode, roadSnapEnabled, snappedRouteState, snappedLiveGps, hybridRouteState, rawRouteKey, totalKm]);
 
   const startOdometer = validTarget?.activeTrip?.startOdometer || 14250.0;
   const currentOdometer = Number((startOdometer + totalKm).toFixed(1));

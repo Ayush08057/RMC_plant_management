@@ -9,6 +9,7 @@ import { normalizeBill } from '../src/utils/billingPayments.js';
 import { generateSalesTallyXml, generateReceiptsTallyXml, generatePurchasesTallyXml } from '../src/utils/tallyXmlGenerator.js';
 import { cleanRawRoutePipeline, calculateAccurateRouteDistanceKm, collapseStationaryBuildingDwell } from '../src/utils/routeCleanUtils.js';
 import { getEmployeeRouteDetails, addEmployeeVisitedStop, removeEmployeeVisitedStop, deleteEmployeeRouteHistory } from '../src/services/routeTrackingService.js';
+import { buildHybridRoadAlignedPath } from '../src/services/roadSnapService.js';
 import { ROLES, ROLE_ROUTES, isAdminPerson, isDummyEmployee, OFFICIAL_ROLE_ACCOUNTS } from '../src/data/mockUsers.js';
 import {
   PM_STORES,
@@ -632,6 +633,58 @@ test('Plant Manager module keeps Actual/On Slip separate, validates all 5 forms,
   assert.ok(sidebarSrc.includes("id: 'pm-diesel'") && sidebarSrc.includes("id: 'pm-maintenance'"), 'Sidebar.jsx must expose clean Plant Manager navigation');
   assert.ok(sidebarSrc.includes('case ROLES.OPERATOR:') && sidebarSrc.includes('case ROLES.ADMIN:'), 'Sidebar.jsx must preserve Admin and Operator navigation');
 });
+
+// 16. Hybrid Sparse-Gap Road Alignment (Fixes 21.7 km straight lines without disturbing indoor 0.0 KM or SS-001 dense GPS)
+try {
+  let stubCalls = 0;
+  const mockSnapFn = async ([a, b]) => {
+    stubCalls++;
+    return {
+      coords: [
+        [a.lat, a.lng],
+        [(a.lat + b.lat) / 2 + 0.012, (a.lng + b.lng) / 2 - 0.008],
+        [b.lat, b.lng],
+      ],
+      distanceKm: 24.5,
+      snapped: true,
+    };
+  };
+
+  // A. Stationary indoor cluster (< 250m) must NEVER invoke road snapping
+  const indoorRes = await buildHybridRoadAlignedPath(
+    [[16.8450, 74.5980], [16.8454, 74.5985], [16.8451, 74.5982]],
+    { snapSegmentFn: mockSnapFn }
+  );
+  assert.equal(indoorRes.usedGapSnapping, false);
+  assert.equal(stubCalls, 0);
+
+  // B. Dense Site Supervisor SS-001 outdoor trail (~120m steps) must preserve exact hardware GPS path
+  const denseFieldRes = await buildHybridRoadAlignedPath(
+    [[16.8450, 74.5980], [16.8460, 74.5982], [16.8470, 74.5984], [16.8480, 74.5986]],
+    { snapSegmentFn: mockSnapFn }
+  );
+  assert.equal(denseFieldRes.usedGapSnapping, false);
+  assert.equal(denseFieldRes.coords.length, 4);
+  assert.equal(stubCalls, 0);
+
+  // C. Sparse inter-city jump (Ichalkaranji -> Sangli ~21.7 km) aligns to highway curves
+  const sparseRes = await buildHybridRoadAlignedPath(
+    [[16.6950, 74.4600], [16.8523, 74.5849]],
+    { snapSegmentFn: mockSnapFn }
+  );
+  assert.equal(sparseRes.usedGapSnapping, true);
+  assert.equal(stubCalls, 1);
+  assert.equal(sparseRes.coords.length, 3);
+
+  const mapSrc = fs.readFileSync(path.join(projectRoot, 'src/components/workforce/LiveInteractiveMap.jsx'), 'utf8');
+  assert.ok(mapSrc.includes('buildHybridRoadAlignedPath'), 'LiveInteractiveMap.jsx must use buildHybridRoadAlignedPath for sparse road gaps');
+
+  console.log('PASS: Hybrid sparse-gap road alignment aligns 21.7 km sparse jumps while preserving indoor & SS-001 dense GPS');
+  passed++;
+} catch (err) {
+  console.error(`FAIL: Hybrid sparse-gap road alignment -> ${err.message}`);
+  failed++;
+}
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
 process.exit(failed > 0 ? 1 : 0);

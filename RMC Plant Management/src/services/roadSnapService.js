@@ -56,14 +56,14 @@ async function fetchOsrmChunk(chunkStops) {
 
   for (const url of endpoints) {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const controller = typeof globalThis.AbortController !== 'undefined' ? new globalThis.AbortController() : null;
+      const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
 
       const res = await fetch(url, {
-        signal: controller.signal,
+        ...(controller ? { signal: controller.signal } : {}),
         headers: { Accept: 'application/json' }
       });
-      clearTimeout(timeoutId);
+      if (timeoutId) clearTimeout(timeoutId);
 
       if (res.ok) {
         const data = await res.json();
@@ -119,14 +119,14 @@ export async function snapCoordinateToRoad(lat, lng) {
 
   for (const url of urls) {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 4000);
+      const controller = typeof globalThis.AbortController !== 'undefined' ? new globalThis.AbortController() : null;
+      const timeoutId = controller ? setTimeout(() => controller.abort(), 4000) : null;
 
       const res = await fetch(url, {
-        signal: controller.signal,
+        ...(controller ? { signal: controller.signal } : {}),
         headers: { Accept: 'application/json' }
       });
-      clearTimeout(timeoutId);
+      if (timeoutId) clearTimeout(timeoutId);
 
       if (res.ok) {
         const data = await res.json();
@@ -317,5 +317,80 @@ export async function fetchRoadSnappedRoute(stops) {
     distanceKm: Number((rawPathMeters / 1000).toFixed(1)),
     durationMinutes: 0,
     snapped: false
+  };
+}
+
+/**
+ * Aligns ONLY sparse long-distance gaps (> gapThresholdMeters) to real roads while keeping
+ * dense hardware GPS trails (e.g. Site Supervisor SS-001 field/farm tracking) and
+ * short indoor clusters (< minTotalDisplacementMeters) 100% untouched.
+ */
+export async function buildHybridRoadAlignedPath(
+  rawCoords,
+  {
+    gapThresholdMeters = 500,
+    maxSnapGapMeters = 120000,
+    minTotalDisplacementMeters = 250,
+    snapSegmentFn = fetchRoadSnappedRoute,
+  } = {}
+) {
+  if (!Array.isArray(rawCoords) || rawCoords.length < 2) {
+    return { coords: Array.isArray(rawCoords) ? rawCoords : [], snapped: false, usedGapSnapping: false };
+  }
+
+  const start = { lat: Number(rawCoords[0][0]), lng: Number(rawCoords[0][1]) };
+  let maxSpanFromStart = 0;
+  let hasSparseGap = false;
+
+  for (let i = 1; i < rawCoords.length; i++) {
+    const prev = { lat: Number(rawCoords[i - 1][0]), lng: Number(rawCoords[i - 1][1]) };
+    const curr = { lat: Number(rawCoords[i][0]), lng: Number(rawCoords[i][1]) };
+    const span = haversineMeters(start, curr);
+    if (span > maxSpanFromStart) maxSpanFromStart = span;
+    const legMeters = haversineMeters(prev, curr);
+    if (legMeters > gapThresholdMeters && legMeters <= maxSnapGapMeters) {
+      hasSparseGap = true;
+    }
+  }
+
+  // Strictly skip OSRM for stationary indoor drift or dense hardware GPS tracks
+  if (maxSpanFromStart < minTotalDisplacementMeters || !hasSparseGap) {
+    return { coords: rawCoords, snapped: false, usedGapSnapping: false };
+  }
+
+  const stitched = [[Number(rawCoords[0][0]), Number(rawCoords[0][1])]];
+  let anySnapped = false;
+
+  for (let i = 0; i < rawCoords.length - 1; i++) {
+    const aLat = Number(rawCoords[i][0]);
+    const aLng = Number(rawCoords[i][1]);
+    const bLat = Number(rawCoords[i + 1][0]);
+    const bLng = Number(rawCoords[i + 1][1]);
+    const legMeters = haversineMeters({ lat: aLat, lng: aLng }, { lat: bLat, lng: bLng });
+
+    if (legMeters > gapThresholdMeters && legMeters <= maxSnapGapMeters) {
+      try {
+        const res = await snapSegmentFn([
+          { lat: aLat, lng: aLng },
+          { lat: bLat, lng: bLng },
+        ]);
+        if (res && res.snapped && Array.isArray(res.coords) && res.coords.length > 1) {
+          for (let j = 1; j < res.coords.length; j++) {
+            stitched.push(res.coords[j]);
+          }
+          anySnapped = true;
+          continue;
+        }
+      } catch {
+        // Fallback to raw segment point below
+      }
+    }
+    stitched.push([bLat, bLng]);
+  }
+
+  return {
+    coords: stitched,
+    snapped: anySnapped,
+    usedGapSnapping: anySnapped,
   };
 }
