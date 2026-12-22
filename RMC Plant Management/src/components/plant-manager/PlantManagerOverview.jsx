@@ -44,7 +44,7 @@ export default function PlantManagerOverview({ stores, onNavigateTab }) {
       value: `${metrics.todayDieselLitres} L`,
       sub: `Day Out: ${metrics.todayDayOutLitres} L • ${metrics.todayDieselCount} entries`,
       icon: Fuel,
-      accent: 'border-amber-300 bg-amber-50/40',
+      accent: 'border-slate-200 bg-white hover:border-blue-400',
       iconBg: 'bg-amber-100 text-amber-700',
     },
     {
@@ -53,7 +53,7 @@ export default function PlantManagerOverview({ stores, onNavigateTab }) {
       value: `${metrics.todayActualM3} m³`,
       sub: `Actual • On Slip: ${metrics.todayOnSlipM3} m³`,
       icon: Layers,
-      accent: 'border-blue-300 bg-blue-50/40',
+      accent: 'border-slate-200 bg-white hover:border-blue-400',
       iconBg: 'bg-blue-100 text-blue-700',
     },
     {
@@ -62,7 +62,7 @@ export default function PlantManagerOverview({ stores, onNavigateTab }) {
       value: `${metrics.todayMaterialCount} Entries`,
       sub: metrics.materialUnitSummary,
       icon: PackageCheck,
-      accent: 'border-emerald-300 bg-emerald-50/40',
+      accent: 'border-slate-200 bg-white hover:border-blue-400',
       iconBg: 'bg-emerald-100 text-emerald-700',
     },
     {
@@ -71,7 +71,7 @@ export default function PlantManagerOverview({ stores, onNavigateTab }) {
       value: `${metrics.pendingMaintenanceCount} Tasks`,
       sub: `${metrics.totalMaintenanceCount} total logged`,
       icon: Wrench,
-      accent: 'border-rose-300 bg-rose-50/40',
+      accent: 'border-slate-200 bg-white hover:border-blue-400',
       iconBg: 'bg-rose-100 text-rose-700',
     },
   ];

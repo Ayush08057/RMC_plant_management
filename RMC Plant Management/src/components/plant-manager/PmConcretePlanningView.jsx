@@ -240,7 +240,7 @@ export default function PmConcretePlanningView({ stores, onNotify }) {
             onClick={() => switchSubTab('onslip')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition ${
               subTab === 'onslip'
-                ? 'bg-purple-700 text-white shadow-2xs'
+                ? 'bg-[#136dec] text-white shadow-2xs'
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
@@ -253,7 +253,7 @@ export default function PmConcretePlanningView({ stores, onNotify }) {
             onClick={() => switchSubTab('report')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition ${
               subTab === 'report'
-                ? 'bg-emerald-700 text-white shadow-2xs'
+                ? 'bg-[#136dec] text-white shadow-2xs'
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
@@ -536,7 +536,7 @@ export default function PmConcretePlanningView({ stores, onNotify }) {
             </button>
             <button
               type="submit"
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-purple-700 hover:bg-purple-800 text-white cursor-pointer flex items-center gap-1.5"
+              className="px-4 py-2 rounded-xl text-xs font-bold bg-[#136dec] hover:bg-[#1258bd] text-white cursor-pointer flex items-center gap-1.5"
             >
               <Save className="w-3.5 h-3.5" />
               <span>{editingId ? 'Update On Slip Concrete' : 'Save On Slip Concrete'}</span>
