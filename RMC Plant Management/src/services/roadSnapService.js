@@ -388,8 +388,17 @@ export async function buildHybridRoadAlignedPath(
     stitched.push([bLat, bLng]);
   }
 
+  let totalMeters = 0;
+  for (let i = 0; i < stitched.length - 1; i++) {
+    totalMeters += haversineMeters(
+      { lat: stitched[i][0], lng: stitched[i][1] },
+      { lat: stitched[i + 1][0], lng: stitched[i + 1][1] }
+    );
+  }
+
   return {
     coords: stitched,
+    distanceKm: Number((totalMeters / 1000).toFixed(1)),
     snapped: anySnapped,
     usedGapSnapping: anySnapped,
   };

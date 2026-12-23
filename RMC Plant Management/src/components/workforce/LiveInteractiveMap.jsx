@@ -232,7 +232,7 @@ export default function LiveInteractiveMap({
   const roadSnapEnabled = false;
   const snappedRouteState = null;
   const snappedLiveGps = null;
-  const [hybridRouteState, setHybridRouteState] = useState({ key: '', coords: null });
+  const [hybridRouteState, setHybridRouteState] = useState({ key: '', coords: null, distanceKm: 0 });
   const hasFittedRef = useRef(false);
 
   // Validate active target (strictly non-admin)
@@ -246,7 +246,7 @@ export default function LiveInteractiveMap({
   const stops = activeRouteDetails?.stops || [];
   const startStop = stops.length > 0 ? stops[0] : null;
   const endStop = stops.length > 0 ? stops[stops.length - 1] : null;
-  const totalKm = activeRouteDetails?.totalDistanceKm || (stops.length > 1 ? stops[stops.length - 1].distanceKm : 0);
+  const totalKm = activeRouteDetails?.totalDistanceKm || (stops.length > 1 ? (stops[stops.length - 1]?.distanceKm || 0) : 0);
 
   const targetLat = validTarget?.lat != null ? Number(validTarget.lat) : null;
   const targetLng = validTarget?.lng != null ? Number(validTarget.lng) : null;
@@ -485,7 +485,7 @@ export default function LiveInteractiveMap({
   // Align sparse highway gaps (> 500m) along real roads without touching dense GPS trails or stationary indoor pins
   useEffect(() => {
     if (canonicalRawPoints.length < 2) {
-      setHybridRouteState((prev) => (prev.key === '' ? prev : { key: '', coords: null }));
+      setHybridRouteState((prev) => (prev.key === '' ? prev : { key: '', coords: null, distanceKm: 0 }));
       return undefined;
     }
 
@@ -493,9 +493,9 @@ export default function LiveInteractiveMap({
     buildHybridRoadAlignedPath(canonicalRawPoints).then((res) => {
       if (cancelled) return;
       if (res && res.usedGapSnapping && Array.isArray(res.coords) && res.coords.length > 1) {
-        setHybridRouteState({ key: rawRouteKey, coords: res.coords });
+        setHybridRouteState({ key: rawRouteKey, coords: res.coords, distanceKm: Number(res.distanceKm || 0) });
       } else {
-        setHybridRouteState({ key: rawRouteKey, coords: null });
+        setHybridRouteState({ key: rawRouteKey, coords: null, distanceKm: 0 });
       }
     });
 
@@ -654,8 +654,11 @@ export default function LiveInteractiveMap({
             lineJoin: 'round',
           }).addTo(routeGroup);
 
-          const displayDistanceKm = (isRoadSnapped && snappedRouteState.distanceKm > 0)
-            ? snappedRouteState.distanceKm
+          const snappedDist = hybridRouteState?.key === rawRouteKey && hybridRouteState?.distanceKm > 0
+            ? hybridRouteState.distanceKm
+            : (snappedRouteState?.distanceKm || 0);
+          const displayDistanceKm = (isRoadSnapped && snappedDist > 0)
+            ? snappedDist
             : (totalKm > 0 ? totalKm : 0);
 
           routePoly.bindTooltip(`

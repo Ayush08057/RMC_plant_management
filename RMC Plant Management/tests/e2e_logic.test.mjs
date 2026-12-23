@@ -678,6 +678,7 @@ try {
 
   const mapSrc = fs.readFileSync(path.join(projectRoot, 'src/components/workforce/LiveInteractiveMap.jsx'), 'utf8');
   assert.ok(mapSrc.includes('buildHybridRoadAlignedPath'), 'LiveInteractiveMap.jsx must use buildHybridRoadAlignedPath for sparse road gaps');
+  assert.ok(!mapSrc.includes('snappedRouteState.distanceKm'), 'LiveInteractiveMap.jsx must never dereference possibly-null snappedRouteState.distanceKm');
 
   console.log('PASS: Hybrid sparse-gap road alignment aligns 21.7 km sparse jumps while preserving indoor & SS-001 dense GPS');
   passed++;
