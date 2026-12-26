@@ -252,6 +252,7 @@ export const AuthProvider = ({ children }) => {
               console.warn(`User ${firebaseUser.email} has inactive status "${profile.status}". Revoking session.`);
               await signOut(auth);
               setUser(null);
+              localStorage.removeItem(STORAGE_SESSION_KEY);
               sessionStorage.removeItem(STORAGE_SESSION_KEY);
               return;
             }
@@ -307,16 +308,38 @@ export const AuthProvider = ({ children }) => {
           console.warn('Firebase session restoration notice:', err.message);
         }
       } else {
-        // Clear native bridge auth on signout
+        // Wait for Firebase persistence hydration before concluding user is signed out (prevents reload redirect to /login)
+        try {
+          if (typeof auth.authStateReady === 'function') {
+            await auth.authStateReady();
+          }
+        } catch {
+          // ignore
+        }
+        if (auth.currentUser) return;
+
+        // Clear native bridge auth only when genuinely signed out
         nativeTracking.syncAuth('', '', '', '');
         if (typeof window !== 'undefined') {
-          const stored = sessionStorage.getItem(STORAGE_SESSION_KEY);
+          const stored = localStorage.getItem(STORAGE_SESSION_KEY) || sessionStorage.getItem(STORAGE_SESSION_KEY);
           if (stored) {
             try {
               const parsed = JSON.parse(stored);
-              if (parsed && parsed.uid) {
+              const isOfflineSession = String(parsed?.uid || '').startsWith('EMP-');
+              const isExpired = Boolean(parsed?.sessionExpiresAt && Date.now() > parsed.sessionExpiresAt);
+              // Keep valid non-expired offline fallback sessions or unexpired active sessions on transient null snapshots;
+              // explicit Logout (executeLogout) handles full sign-out cleanup.
+              if (parsed && isExpired) {
                 setUser(null);
+                localStorage.removeItem(STORAGE_SESSION_KEY);
                 sessionStorage.removeItem(STORAGE_SESSION_KEY);
+              } else if (parsed && parsed.uid && !isOfflineSession) {
+                // Only clear if there was no remember flag AND session storage wasn't preserved across restart
+                const hadRememberFlag = Boolean(localStorage.getItem(STORAGE_REMEMBER_KEY));
+                if (!hadRememberFlag && !sessionStorage.getItem(STORAGE_SESSION_KEY)) {
+                  setUser(null);
+                  localStorage.removeItem(STORAGE_SESSION_KEY);
+                }
               }
             } catch {
               // ignore
@@ -357,13 +380,13 @@ export const AuthProvider = ({ children }) => {
     }
   }, [users]);
 
-  // Sync active session
+  // Sync active session across both sessionStorage and localStorage (enables F5 reload & multi-tab continuity)
   useEffect(() => {
     try {
       if (user) {
-        sessionStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(user));
-        localStorage.removeItem(STORAGE_SESSION_KEY);
-        localStorage.removeItem(STORAGE_REMEMBER_KEY);
+        const serialized = JSON.stringify(user);
+        sessionStorage.setItem(STORAGE_SESSION_KEY, serialized);
+        localStorage.setItem(STORAGE_SESSION_KEY, serialized);
       } else {
         sessionStorage.removeItem(STORAGE_SESSION_KEY);
         localStorage.removeItem(STORAGE_SESSION_KEY);
@@ -545,7 +568,7 @@ export const AuthProvider = ({ children }) => {
       try {
         if (typeof window !== 'undefined') {
           try {
-            await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
+            await setPersistence(auth, browserLocalPersistence);
           } catch {
             // ignore
           }
@@ -806,9 +829,14 @@ export const AuthProvider = ({ children }) => {
 
     const adminRef = user?.originalAdminUser || (user?.role === ROLES.ADMIN ? user : SYSTEM_ADMIN);
 
+    const preservedExpiresAt = user?.sessionExpiresAt || adminRef?.sessionExpiresAt || (Date.now() + 24 * 60 * 60 * 1000);
+    const preservedUid = user?.uid || adminRef?.uid || null;
+
     if (targetRole === ROLES.ADMIN) {
       const restoredAdmin = {
         ...adminRef,
+        ...(preservedUid ? { uid: preservedUid } : {}),
+        sessionExpiresAt: preservedExpiresAt,
         role: ROLES.ADMIN,
         isMasterAdmin: true,
         originalAdminUser: adminRef,
@@ -821,6 +849,8 @@ export const AuthProvider = ({ children }) => {
     if (roleAccount) {
       const updatedSession = {
         ...roleAccount,
+        ...(preservedUid ? { uid: preservedUid } : {}),
+        sessionExpiresAt: preservedExpiresAt,
         isMasterAdmin: true,
         originalAdminUser: adminRef,
       };
@@ -837,6 +867,8 @@ export const AuthProvider = ({ children }) => {
 
     const newSession = {
       id: `USR-${targetRole.replace(/[^a-zA-Z]/g, '').toUpperCase()}`,
+      ...(preservedUid ? { uid: preservedUid } : {}),
+      sessionExpiresAt: preservedExpiresAt,
       name: roleProfile.title,
       email: `${targetRole.toLowerCase().replace(/[^a-z]/g, '')}@smconcretech.com`,
       employeeId: `EMP-${targetRole.substring(0, 3).toUpperCase()}-001`,

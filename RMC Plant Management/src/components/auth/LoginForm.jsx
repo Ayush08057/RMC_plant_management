@@ -19,10 +19,10 @@ import defaultLogo from '../../assets/logo.png';
 export default function LoginForm() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, isAuthenticated, login, authError, clearAuthError, returnToAdmin } = useAuth();
+  const { user, isAuthenticated, loading, login, authError, clearAuthError, returnToAdmin } = useAuth();
 
   useEffect(() => {
-    if (isAuthenticated && user?.role) {
+    if (!loading && isAuthenticated && user?.role) {
       const isMaster = Boolean(
         user.isMasterAdmin ||
         user.originalAdminUser?.role === ROLES.ADMIN ||
@@ -39,7 +39,7 @@ export default function LoginForm() {
       const dest = ROLE_ROUTES[user.role] || '/admin';
       navigate(dest, { replace: true });
     }
-  }, [isAuthenticated, user, navigate, returnToAdmin]);
+  }, [loading, isAuthenticated, user, navigate, returnToAdmin]);
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -212,7 +212,7 @@ export default function LoginForm() {
           )}
 
           {/* Login Form */}
-          <form onSubmit={handleSubmit} className="space-y-3">
+          <form onSubmit={handleSubmit} autoComplete="off" className="space-y-3">
 
             {/* Identifier Field */}
             <div>
@@ -232,7 +232,8 @@ export default function LoginForm() {
                   onChange={(e) => setIdentifier(e.target.value)}
                   placeholder="Enter @username, Employee ID, or Email"
                   disabled={isSubmitting}
-                  autoComplete="username"
+                  autoComplete="off"
+                  name="rmc_login_identifier"
                   className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-blue-600 focus:ring-4 focus:ring-blue-500/15 transition-all font-medium shadow-xs"
                 />
               </div>
@@ -261,7 +262,8 @@ export default function LoginForm() {
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••••••"
                   disabled={isSubmitting}
-                  autoComplete="current-password"
+                  autoComplete="new-password"
+                  name="rmc_login_password"
                   className="w-full pl-9 pr-9 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-blue-600 focus:ring-4 focus:ring-blue-500/15 transition-all font-mono shadow-xs"
                 />
                 <button

@@ -71,7 +71,7 @@ export default function AdminDashboardPage() {
   const { t } = useLanguage();
   const [activeTab, setActiveTabState] = useState(() => {
     try {
-      const urlParams = new URLSearchParams(window.location.search);
+      const urlParams = new window.URLSearchParams(window.location.search);
       const urlTab = urlParams.get('tab');
       if (urlTab) return urlTab;
       const saved = sessionStorage.getItem('rmc_admin_active_tab');
@@ -97,7 +97,7 @@ export default function AdminDashboardPage() {
   useEffect(() => {
     const handlePopState = () => {
       try {
-        const urlParams = new URLSearchParams(window.location.search);
+        const urlParams = new window.URLSearchParams(window.location.search);
         const urlTab = urlParams.get('tab') || 'dashboard';
         setActiveTabState(urlTab);
         sessionStorage.setItem('rmc_admin_active_tab', urlTab);
@@ -336,17 +336,19 @@ export default function AdminDashboardPage() {
     }
   };
 
-  // New Employee Form
+  // New Employee Form (clean empty defaults)
   const [empForm, setEmpForm] = useState({
-    id: `EMP-${Math.floor(100 + Math.random() * 900)}`,
+    id: '',
     name: '',
+    username: '',
+    password: '',
     role: ROLES.PLANT_MANAGER,
-    department: 'Batching & Operations',
+    department: '',
     plant: plants[0]?.name || 'Main Plant Unit #01',
-    salary: 35000,
+    salary: '',
     email: '',
     mobile: '',
-    status: 'Pending Registration',
+    status: 'Active',
   });
 
   // Plant Form
@@ -437,16 +439,15 @@ export default function AdminDashboardPage() {
   }, [employees, plants, todayAttendanceRecords]);
 
   const handleOpenAddEmp = () => {
-    const rand = Math.floor(100 + Math.random() * 900);
     setEmpForm({
-      id: `EMP-${rand}`,
+      id: '',
       name: '',
-      username: `emp${rand}`,
+      username: '',
       password: '',
       role: ROLES.PLANT_MANAGER,
-      department: 'Batching & Operations',
+      department: '',
       plant: plants[0]?.name || 'Main Plant Unit #01',
-      salary: 35000,
+      salary: '',
       email: '',
       mobile: '',
       status: 'Active',
@@ -1200,7 +1201,7 @@ export default function AdminDashboardPage() {
         icon={UserPlus}
         maxWidth="max-w-4xl"
       >
-        <form onSubmit={handleAddEmployee} className="space-y-2 sm:space-y-2.5 text-xs">
+        <form onSubmit={handleAddEmployee} autoComplete="off" className="space-y-2 sm:space-y-2.5 text-xs">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
             <div>
               <label className="block text-slate-700 font-bold mb-0.5 text-[11px]">
@@ -1358,6 +1359,7 @@ export default function AdminDashboardPage() {
               <input
                 type="text"
                 required
+                autoComplete="off"
                 value={empForm.username || ''}
                 onChange={(e) => setEmpForm({ ...empForm, username: e.target.value.toLowerCase().replace(/\s+/g, '') })}
                 placeholder="e.g. ramesh_driver"
@@ -1373,6 +1375,7 @@ export default function AdminDashboardPage() {
                 type="password"
                 required={empForm.status === 'Active'}
                 minLength={6}
+                autoComplete="new-password"
                 value={empForm.password || ''}
                 onChange={(e) => setEmpForm({ ...empForm, password: e.target.value })}
                 placeholder="Assign login password"

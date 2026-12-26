@@ -585,6 +585,8 @@ export const WorkforceProvider = ({ children }) => {
   const attendanceRef = useRef(data.attendance);
   attendanceRef.current = data.attendance;
   const updateLiveLocationRef = useRef(null);
+  const pendingEmployeesRef = useRef(new Map());
+  const deletedEmployeeIdsRef = useRef(new Set());
   const activeCompany = companies.find((company) => company.id === activeCompanyId) || companies[0];
   const scopeCollection = (collectionName) => (
     collectionName === COLLECTIONS.USERS || collectionName === COLLECTIONS.COMPANIES
@@ -743,6 +745,35 @@ export const WorkforceProvider = ({ children }) => {
         }
         if (isCurrentCompany && Array.isArray(finalItems)) {
           setData((prev) => {
+            if (stateKey === 'employees') {
+              const cloudIds = new Set(
+                finalItems.map((e) => (e?.id || e?.employeeId || '').toString().trim().toUpperCase()).filter(Boolean)
+              );
+              const filteredCloud = finalItems.filter((e) => {
+                const eid = (e?.id || e?.employeeId || '').toString().trim().toUpperCase();
+                return eid && !deletedEmployeeIdsRef.current.has(eid);
+              });
+
+              // Drop confirmed employees from pending cache once snapshot contains them
+              for (const key of Array.from(pendingEmployeesRef.current.keys())) {
+                if (cloudIds.has(key) || Date.now() - (pendingEmployeesRef.current.get(key)?.addedAt || 0) > 300000) {
+                  pendingEmployeesRef.current.delete(key);
+                }
+              }
+
+              const stillPending = Array.from(pendingEmployeesRef.current.values())
+                .map((entry) => entry.emp)
+                .filter((emp) => {
+                  const eid = (emp?.id || emp?.employeeId || '').toString().trim().toUpperCase();
+                  return eid && !cloudIds.has(eid) && !deletedEmployeeIdsRef.current.has(eid);
+                });
+
+              return {
+                ...prev,
+                employees: sanitizeEmployees([...stillPending, ...filteredCloud]),
+              };
+            }
+
             if (stateKey === 'attendance') {
               // Merge cloud items with local state so un-synced punches (or rate-limited writes) are not wiped out by an empty cloud collection
               const prevAtt = prev.attendance || [];
@@ -1274,9 +1305,13 @@ export const WorkforceProvider = ({ children }) => {
       status: assignedStatus,
       salary: Number(empData.salary) || 30000,
       joiningDate: empData.joiningDate || getLocalIstDateStr(),
+      createdAt: empData.createdAt || new Date().toISOString(),
       shiftId: empData.shiftId || 'SFT-GEN',
     };
     delete newEmp.password;
+
+    deletedEmployeeIdsRef.current.delete(cleanId);
+    pendingEmployeesRef.current.set(cleanId, { emp: newEmp, addedAt: Date.now() });
 
     // Sync users & pre-login lookup directory when Active
     if (newEmp.status === EMPLOYEE_STATUS.ACTIVE) {
@@ -1328,11 +1363,15 @@ export const WorkforceProvider = ({ children }) => {
     }
 
     // Save employee into scoped Cloud Firestore collection (no plaintext password)
-    await saveDocumentWithId(COLLECTIONS.EMPLOYEES, newEmp.id, newEmp).catch(() => {});
+    try {
+      await saveDocumentWithId(COLLECTIONS.EMPLOYEES, newEmp.id, newEmp);
+    } catch (saveErr) {
+      console.warn(`Firestore employee save failed for ${newEmp.id}, keeping local pending record:`, saveErr?.message || saveErr);
+    }
 
     setData((prev) => ({
       ...prev,
-      employees: [newEmp, ...prev.employees],
+      employees: [newEmp, ...prev.employees.filter((e) => (e.id || '').toUpperCase() !== cleanId)],
     }));
 
     addAuditLog(`Created Employee Profile (${newEmp.id})`, 'Employee Management', `${newEmp.name} (${newEmp.role})`);
@@ -1839,6 +1878,9 @@ export const WorkforceProvider = ({ children }) => {
     const empToDelete = data.employees.find((e) => e.id === id);
     const empName = empToDelete?.name || id;
     const cleanId = (id || '').toUpperCase();
+
+    deletedEmployeeIdsRef.current.add(cleanId);
+    pendingEmployeesRef.current.delete(cleanId);
 
     // 1. Remove employee from Cloud Firestore (scoped AND legacy collections)
     await removeDocument(COLLECTIONS.EMPLOYEES, id);

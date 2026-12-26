@@ -687,5 +687,25 @@ try {
   failed++;
 }
 
+// 18. Employee Form Cleanliness, List Ordering, Session Reload Continuity & Login Safety Invariants
+test('Add Employee modal starts clean without double +91, lists new employees first, and session persists across reload', () => {
+  const empViewSrc = fs.readFileSync(path.join(projectRoot, 'src/components/workforce/EmployeeManagementView.jsx'), 'utf8');
+  assert.ok(empViewSrc.includes("id: ''") && empViewSrc.includes("mobile: ''") && empViewSrc.includes("salary: ''"), 'Add Employee initial form must start blank without pre-filled EMP/salary/+91');
+  assert.ok(!empViewSrc.includes("mobile: '+91 '"), 'Add Employee modal must never pre-fill +91 inside mobile value (avoids +91 +91 duplicate)');
+  assert.ok(empViewSrc.includes('resetPageSignal={pageResetTick}'), 'EmployeeManagementView must reset DataTable to page 1 after adding an employee');
+  assert.ok(empViewSrc.includes('[...Array.from(customMap.values()), ...Array.from(officialMap.values())]'), 'Custom added employees must appear first ahead of default official accounts');
+
+  const wfSrc = fs.readFileSync(path.join(projectRoot, 'src/context/WorkforceContext.jsx'), 'utf8');
+  assert.ok(wfSrc.includes('pendingEmployeesRef') && wfSrc.includes('deletedEmployeeIdsRef'), 'WorkforceContext must protect newly added employees against transient empty Firestore snapshots');
+
+  const authSrc = fs.readFileSync(path.join(projectRoot, 'src/context/AuthContext.jsx'), 'utf8');
+  assert.ok(authSrc.includes('localStorage.setItem(STORAGE_SESSION_KEY, serialized)'), 'AuthContext must retain session in both localStorage and sessionStorage while authenticated');
+  assert.ok(authSrc.includes('auth.authStateReady'), 'AuthContext must await authStateReady before clearing session on null firebaseUser');
+  assert.ok(!authSrc.includes('rememberMe ? browserLocalPersistence : browserSessionPersistence'), 'AuthContext must avoid switching persistence stores mid-reload');
+
+  const loginSrc = fs.readFileSync(path.join(projectRoot, 'src/components/auth/LoginForm.jsx'), 'utf8');
+  assert.ok(loginSrc.includes('autoComplete="off"'), 'LoginForm must prevent unintended browser autofill auto-login on username click');
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
 process.exit(failed > 0 ? 1 : 0);

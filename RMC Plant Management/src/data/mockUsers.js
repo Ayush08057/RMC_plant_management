@@ -104,8 +104,7 @@ export function isDummyEmployee(e) {
     'qa test',
     'punch tester',
     'test driver',
-    'dummy',
-    'test employee'
+    'dummy'
   ];
 
   if (dummyNames.some((t) => nameLower.includes(t))) {
@@ -127,7 +126,6 @@ export function isDummyEmployee(e) {
     'qapunch',
     'qadriver',
     'abc@gmail.com',
-    'test@',
     'dummy@',
     '@example.com'
   ];

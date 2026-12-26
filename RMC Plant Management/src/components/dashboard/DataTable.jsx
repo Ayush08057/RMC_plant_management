@@ -29,6 +29,7 @@ export default function DataTable({
   tableMinWidth = null,
   tableFixed = false,
   noScroll = true,
+  resetPageSignal = 0,
 }) {
   const { language, t } = useLanguage();
   const [searchQuery, setSearchQuery] = useState('');
@@ -41,6 +42,13 @@ export default function DataTable({
   useEffect(() => {
     setPageSize(itemsPerPage);
   }, [itemsPerPage]);
+
+  // Reset to page 1 when caller signals (e.g., new record added)
+  useEffect(() => {
+    if (resetPageSignal > 0) {
+      setCurrentPage(1);
+    }
+  }, [resetPageSignal]);
 
   const toggleFullscreen = () => {
     const nextState = !isFullscreen;
@@ -112,7 +120,14 @@ export default function DataTable({
 
   // Pagination
   const totalPages = Math.ceil(filteredData.length / pageSize) || 1;
-  const paginatedData = filteredData.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedData = filteredData.slice((safeCurrentPage - 1) * pageSize, safeCurrentPage * pageSize);
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
 
   return (
     <div

@@ -72,6 +72,7 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
   const [toastMessage, setToastMessage] = useState(null);
   const [showPassword, setShowPassword] = useState(false);
   const [copiedKey, setCopiedKey] = useState(null);
+  const [pageResetTick, setPageResetTick] = useState(0);
 
   // Helper: Get verified employee photo
   const getEmployeePhoto = (emp) => {
@@ -91,7 +92,7 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
     setTimeout(() => setCopiedKey(null), 2500);
   };
 
-  // Form State
+  // Form State (clean empty defaults — never pre-filled on open)
   const [formData, setFormData] = useState({
     id: '',
     name: '',
@@ -99,12 +100,12 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
     password: '',
     mobile: '',
     email: '',
-    role: ROLES.PLANT_MANAGER,
-    department: 'Plant Operations & Batching',
-    plant: MOCK_PLANTS[0]?.name || 'Main Plant Unit #01',
+    role: '',
+    department: '',
+    plant: '',
     joiningDate: new Date().toISOString().split('T')[0],
-    dob: '1992-05-15',
-    salary: 45000,
+    dob: '',
+    salary: '',
     employmentType: 'Full Time Permanent',
     status: 'Active',
     address: '',
@@ -114,7 +115,7 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
     bankName: '',
     accountNo: '',
     ifsc: '',
-    shiftId: 'SFT-GEN',
+    shiftId: '',
   });
 
   const [formError, setFormError] = useState(null);
@@ -122,15 +123,28 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
   const isSuperAdmin = user?.role === 'Admin' || user?.role === 'Owner / Director';
   const isPlantManager = user?.role === 'Plant Manager' || user?.role === 'Plant Incharge';
 
-  // Base employees list scoped to user's permissions - Clean real records only
+  // Base employees list scoped to user's permissions - Custom added employees shown FIRST, then official accounts
   const visibleEmployees = useMemo(() => {
-    const map = new Map();
+    const customMap = new Map();
+    const officialMap = new Map();
 
-    // 1. Official operational accounts (Plant Manager, Accountant, Dispatcher, Driver, QC Engineer, Site Supervisor)
+    // 1. Custom enterprise registered employees (newest first so newly added employee always shows on Page 1)
+    const sortedCustom = [...(employees || [])].sort((a, b) => {
+      const tA = new Date(a?.createdAt || a?.joiningDate || 0).getTime() || 0;
+      const tB = new Date(b?.createdAt || b?.joiningDate || 0).getTime() || 0;
+      return tB - tA;
+    });
+    sortedCustom.forEach((e) => {
+      const id = (e.employeeId || e.id || '').toUpperCase();
+      if (!id || isDummyEmployee(e)) return;
+      customMap.set(id, e);
+    });
+
+    // 2. Official operational accounts (merged if customized in store, otherwise appended cleanly)
     (OFFICIAL_ROLE_ACCOUNTS || []).forEach((acc) => {
       const id = (acc.employeeId || acc.id || '').toUpperCase();
       if (!id || id === 'ADM-001' || id === 'USR-ADMIN-001' || id === 'OWN-001' || id === 'USR-OD-001' || isAdminPerson(acc)) return;
-      map.set(id, {
+      const baseOfficial = {
         id: acc.employeeId || acc.id,
         employeeId: acc.employeeId || acc.id,
         name: acc.name,
@@ -141,22 +155,15 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
         salary: acc.salary || 35000,
         mobile: acc.phone || '+91 98200 00000',
         email: acc.email || '',
-      });
-    });
-
-    // 2. Custom enterprise registered employees
-    (employees || []).forEach((e) => {
-      const id = (e.employeeId || e.id || '').toUpperCase();
-      if (!id || isDummyEmployee(e)) return;
-
-      if (map.has(id)) {
-        map.set(id, { ...map.get(id), ...e });
+      };
+      if (customMap.has(id)) {
+        customMap.set(id, { ...baseOfficial, ...customMap.get(id) });
       } else {
-        map.set(id, e);
+        officialMap.set(id, baseOfficial);
       }
     });
 
-    let list = Array.from(map.values());
+    let list = [...Array.from(customMap.values()), ...Array.from(officialMap.values())];
 
     // Always exclude executive accounts (Admin, Owner / Director) from employee management roster
     list = list.filter((e) => !isAdminPerson(e));
@@ -195,36 +202,33 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
     return matchesSearch && matchesPlant && matchesDept && matchesRole && matchesStatus;
   });
 
-  const handleOpenAdd = () => {
-    const randomNum = Math.floor(100 + Math.random() * 900);
-    const newId = `EMP-${randomNum}`;
-    const defaultUsername = `emp${randomNum}`;
-    const defaultPassword = `Pass@${Math.floor(100 + Math.random() * 900)}`;
+  const getFreshAddForm = () => ({
+    id: '',
+    name: '',
+    username: '',
+    password: '',
+    mobile: '',
+    email: '',
+    role: '',
+    department: '',
+    plant: selectedPlant !== 'All Plants' ? selectedPlant : '',
+    joiningDate: new Date().toISOString().split('T')[0],
+    dob: '',
+    salary: '',
+    employmentType: 'Full Time Permanent',
+    status: 'Active',
+    address: '',
+    emergencyName: '',
+    emergencyRelation: '',
+    emergencyPhone: '',
+    bankName: '',
+    accountNo: '',
+    ifsc: '',
+    shiftId: '',
+  });
 
-    setFormData({
-      id: newId,
-      name: '',
-      username: defaultUsername,
-      password: defaultPassword,
-      mobile: '+91 ',
-      email: '',
-      role: ROLES.DRIVER,
-      department: 'Transit Mixer Fleet',
-      plant: selectedPlant !== 'All Plants' ? selectedPlant : (MOCK_PLANTS[0]?.name || 'Main Plant Unit #01'),
-      joiningDate: new Date().toISOString().split('T')[0],
-      dob: '1995-01-01',
-      salary: 32000,
-      employmentType: 'Full Time Permanent',
-      status: 'Active',
-      address: '',
-      emergencyName: '',
-      emergencyRelation: '',
-      emergencyPhone: '',
-      bankName: '',
-      accountNo: '',
-      ifsc: '',
-      shiftId: 'SFT-MORN',
-    });
+  const handleOpenAdd = () => {
+    setFormData(getFreshAddForm());
     setShowPassword(false);
     setFormError(null);
     setShowAddModal(true);
@@ -235,12 +239,24 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
     setFormError(null);
 
     // Validation
+    if (!formData.id.trim()) {
+      setFormError('Please provide a unique Employee ID.');
+      return;
+    }
     if (!formData.name.trim()) {
       setFormError('Please enter full employee name.');
       return;
     }
-    if (!formData.id.trim()) {
-      setFormError('Please provide a unique Employee ID.');
+    if (!formData.role) {
+      setFormError('Please select an employee role.');
+      return;
+    }
+    if (!formData.plant) {
+      setFormError('Please select an assigned plant.');
+      return;
+    }
+    if (!formData.salary || Number(formData.salary) <= 0) {
+      setFormError('Please enter a valid monthly salary.');
       return;
     }
     if (!formData.username?.trim()) {
@@ -269,11 +285,11 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
         mobile: `+91 ${cleanMobile}`,
         email: generatedEmail,
         role: formData.role,
-        department: formData.department,
+        department: formData.department?.trim() || 'Operations',
         plant: formData.plant,
         joiningDate: formData.joiningDate,
         dob: formData.dob,
-        salary: Number(formData.salary) || 30000,
+        salary: Number(formData.salary),
         employmentType: formData.employmentType,
         status: formData.status || 'Active',
         address: formData.address || 'Navi Mumbai Plant Industrial Zone',
@@ -287,10 +303,18 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
           accountNo: formData.accountNo?.trim() || '',
           ifsc: formData.ifsc?.trim() || '',
         },
-        shiftId: formData.shiftId,
+        shiftId: formData.shiftId || shifts[0]?.id || 'SFT-GEN',
       });
 
       setShowAddModal(false);
+      // Clear any filters so newly added employee immediately shows at Row 1
+      setSearchTerm('');
+      setSelectedDept('All');
+      setSelectedRole('All');
+      setSelectedStatus('All');
+      setSelectedPlant('All Plants');
+      setPageResetTick((c) => c + 1);
+
       try {
         localStorage.setItem('rmc_last_registered_employee_credentials', JSON.stringify({
           id: formData.id,
@@ -305,30 +329,7 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
         // ignore
       }
       setToastMessage(`Employee ${formData.name} (${formData.id}) added successfully! Username: @${cleanUsername}`);
-      setFormData({
-        id: '',
-        name: '',
-        username: '',
-        password: '',
-        mobile: '',
-        email: '',
-        role: ROLES.DRIVER,
-        department: 'Transit Mixer Fleet',
-        plant: selectedPlant !== 'All Plants' ? selectedPlant : (MOCK_PLANTS[0]?.name || 'Main Plant Unit #01'),
-        joiningDate: new Date().toISOString().split('T')[0],
-        dob: '1995-01-01',
-        salary: 32000,
-        employmentType: 'Full Time Permanent',
-        status: 'Active',
-        address: '',
-        emergencyName: '',
-        emergencyRelation: '',
-        emergencyPhone: '',
-        bankName: '',
-        accountNo: '',
-        ifsc: '',
-        shiftId: 'SFT-MORN',
-      });
+      setFormData(getFreshAddForm());
     } catch (err) {
       setFormError(err.message);
     }
@@ -612,6 +613,7 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
         tableMinWidth="w-full"
         searchable={false}
         itemsPerPage={6}
+        resetPageSignal={pageResetTick}
         emptyMessage={t('No Employee Records Registered')}
         emptySubtext={t("Click '+ Add Employee' to create your first plant driver, operator, or engineer profile.")}
         actions={
@@ -784,7 +786,7 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
         icon={UserPlus}
         maxWidth="max-w-4xl"
       >
-        <form onSubmit={handleSaveAdd} className="space-y-2 sm:space-y-2.5">
+        <form onSubmit={handleSaveAdd} autoComplete="off" className="space-y-2 sm:space-y-2.5">
           {formError && (
             <div className="p-2 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-semibold flex items-center gap-2">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600" />
@@ -798,6 +800,8 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
               <input
                 type="text"
                 required
+                autoComplete="off"
+                placeholder="e.g. EMP-101"
                 value={formData.id}
                 onChange={(e) => setFormData({ ...formData, id: e.target.value })}
                 className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-900 font-mono font-bold text-xs focus:bg-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20"
@@ -808,6 +812,7 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
               <input
                 type="text"
                 required
+                autoComplete="off"
                 value={formData.name}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                 placeholder="e.g. Rahul Sharma"
@@ -823,6 +828,7 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
                 <input
                   type="tel"
                   required
+                  autoComplete="off"
                   maxLength={10}
                   pattern="[0-9]{10}"
                   placeholder="9820044001"
@@ -840,6 +846,7 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
               <label className="text-slate-700 font-bold block mb-0.5 text-[11px]">Work Email</label>
               <input
                 type="email"
+                autoComplete="off"
                 value={formData.email}
                 onChange={(e) => setFormData({ ...formData, email: e.target.value })}
                 placeholder="name@smconcretech.com"
@@ -849,10 +856,12 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
             <div>
               <label className="text-slate-700 font-bold block mb-0.5 text-[11px]">Role *</label>
               <select
+                required
                 value={formData.role}
                 onChange={(e) => setFormData({ ...formData, role: e.target.value })}
                 className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-900 font-medium text-xs focus:bg-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 cursor-pointer"
               >
+                <option value="">Select Role</option>
                 {Object.values(ROLES).map((r) => (
                   <option key={r} value={r}>{r}</option>
                 ))}
@@ -861,10 +870,12 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
             <div>
               <label className="text-slate-700 font-bold block mb-0.5 text-[11px]">Assigned Plant *</label>
               <select
+                required
                 value={formData.plant}
                 onChange={(e) => setFormData({ ...formData, plant: e.target.value })}
                 className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-900 font-medium text-xs focus:bg-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 cursor-pointer"
               >
+                <option value="">Select Plant</option>
                 {MOCK_PLANTS.map((p) => (
                   <option key={p.id} value={p.name}>{p.name}</option>
                 ))}
@@ -875,6 +886,8 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
               <label className="text-slate-700 font-bold block mb-0.5 text-[11px]">Department</label>
               <input
                 type="text"
+                autoComplete="off"
+                placeholder="e.g. Transit Mixer Fleet"
                 value={formData.department}
                 onChange={(e) => setFormData({ ...formData, department: e.target.value })}
                 className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-900 font-medium text-xs focus:bg-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20"
@@ -887,6 +900,7 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
                 onChange={(e) => setFormData({ ...formData, shiftId: e.target.value })}
                 className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-900 font-medium text-xs focus:bg-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 cursor-pointer"
               >
+                <option value="">Select Shift</option>
                 {shifts.map((s) => (
                   <option key={s.id} value={s.id}>{formatShiftOption(s)}</option>
                 ))}
@@ -897,6 +911,8 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
               <input
                 type="number"
                 required
+                min={1}
+                placeholder="e.g. 32000"
                 value={formData.salary}
                 onChange={(e) => setFormData({ ...formData, salary: e.target.value })}
                 className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-900 font-mono font-bold text-xs focus:bg-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20"
@@ -955,6 +971,7 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
                 <input
                   type="text"
                   required
+                  autoComplete="off"
                   value={formData.username}
                   onChange={(e) => setFormData({ ...formData, username: e.target.value.toLowerCase().replace(/\s+/g, '') })}
                   placeholder="e.g. rahul_driver"
@@ -971,9 +988,10 @@ export default function EmployeeManagementView({ defaultPlant = 'All Plants' }) 
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
+                    autoComplete="new-password"
                     value={formData.password}
                     onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                    placeholder="••••••••••••"
+                    placeholder="Min 6 characters"
                     className="w-full pl-2.5 pr-8 py-1.5 rounded-lg bg-white border border-blue-300 text-slate-900 font-mono font-bold text-xs focus:bg-white focus:border-blue-600 focus:ring-1 focus:ring-blue-500/20 shadow-2xs"
                   />
                   <button
