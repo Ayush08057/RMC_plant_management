@@ -203,6 +203,7 @@ export default function Sidebar({ isOpen, isCollapsed = false, onClose, onToggle
           { id: 'pm-material', label: 'Material Purchase', icon: Package },
           { id: 'pm-maintenance', label: 'Maintenance', icon: Wrench },
           { id: 'pm-reports', label: 'Daily Reports', icon: FileBarChart },
+          { id: 'attendance', label: 'Daily Attendance', icon: Clock },
         ];
 
       case ROLES.OPERATOR:
@@ -320,7 +321,7 @@ export default function Sidebar({ isOpen, isCollapsed = false, onClose, onToggle
   };
 
   const selectTab = (tabId) => {
-    window.dispatchEvent(new Event('app:navigate'));
+    window.dispatchEvent(new window.Event('app:navigate'));
     if (onSelectTab) onSelectTab(tabId);
     if (window.innerWidth < 768 && onClose) onClose();
   };

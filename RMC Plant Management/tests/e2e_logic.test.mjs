@@ -623,7 +623,7 @@ test('Plant Manager module keeps Actual/On Slip separate, validates all 5 forms,
 
   // PlantManagerDashboardPage & Sidebar invariants
   const pmSrc = fs.readFileSync(path.join(projectRoot, 'src/pages/plant-manager/PlantManagerDashboardPage.jsx'), 'utf8');
-  for (const sym of ['pm-diesel', 'pm-concrete', 'pm-material', 'pm-maintenance', 'pm-reports']) {
+  for (const sym of ['pm-diesel', 'pm-concrete', 'pm-material', 'pm-maintenance', 'pm-reports', 'attendance', 'RolePersonalAttendanceView']) {
     assert.ok(pmSrc.includes(sym), `PlantManagerDashboardPage.jsx must wire ${sym}`);
   }
   assert.ok(!pmSrc.includes('SimplePlantManagerHome'), 'PlantManagerDashboardPage.jsx must remove old SimplePlantManagerHome');
@@ -631,7 +631,13 @@ test('Plant Manager module keeps Actual/On Slip separate, validates all 5 forms,
 
   const sidebarSrc = fs.readFileSync(path.join(projectRoot, 'src/components/dashboard/Sidebar.jsx'), 'utf8');
   assert.ok(sidebarSrc.includes("id: 'pm-diesel'") && sidebarSrc.includes("id: 'pm-maintenance'"), 'Sidebar.jsx must expose clean Plant Manager navigation');
+  const pmNavBlock = sidebarSrc.slice(sidebarSrc.indexOf('case ROLES.PLANT_MANAGER:'), sidebarSrc.indexOf('case ROLES.OPERATOR:'));
+  assert.ok(pmNavBlock.includes("id: 'attendance'"), 'Sidebar.jsx must include Daily Attendance for Plant Manager');
   assert.ok(sidebarSrc.includes('case ROLES.OPERATOR:') && sidebarSrc.includes('case ROLES.ADMIN:'), 'Sidebar.jsx must preserve Admin and Operator navigation');
+
+  const bottomNavSrc = fs.readFileSync(path.join(projectRoot, 'src/components/dashboard/MobileBottomNav.jsx'), 'utf8');
+  const pmBottomBlock = bottomNavSrc.slice(bottomNavSrc.indexOf('case ROLES.PLANT_MANAGER:'), bottomNavSrc.indexOf('case ROLES.OPERATOR:'));
+  assert.ok(pmBottomBlock.includes("id: 'attendance'"), 'MobileBottomNav.jsx must include Attendance for Plant Manager');
 });
 
 // 16. Hybrid Sparse-Gap Road Alignment (Fixes 21.7 km straight lines without disturbing indoor 0.0 KM or SS-001 dense GPS)

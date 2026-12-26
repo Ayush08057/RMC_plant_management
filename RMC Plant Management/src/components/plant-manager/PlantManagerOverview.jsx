@@ -86,14 +86,24 @@ export default function PlantManagerOverview({ stores, onNavigateTab }) {
             Select a module below to record today&apos;s entries or review history ({metrics.today}).
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => onNavigateTab('pm-reports')}
-          className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[#136dec] hover:bg-[#1258bd] text-white flex items-center gap-1.5 shadow-2xs cursor-pointer"
-        >
-          <FileBarChart className="w-3.5 h-3.5" />
-          <span>Open Daily Reports</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigateTab('attendance')}
+            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 flex items-center gap-1.5 shadow-2xs cursor-pointer"
+          >
+            <Clock className="w-3.5 h-3.5 text-[#136dec]" />
+            <span>My Attendance</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigateTab('pm-reports')}
+            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[#136dec] hover:bg-[#1258bd] text-white flex items-center gap-1.5 shadow-2xs cursor-pointer"
+          >
+            <FileBarChart className="w-3.5 h-3.5" />
+            <span>Open Daily Reports</span>
+          </button>
+        </div>
       </div>
 
       {/* 4 Summary Cards */}

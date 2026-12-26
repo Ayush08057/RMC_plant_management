@@ -6,6 +6,7 @@ import {
   PackageCheck,
   Wrench,
   FileBarChart,
+  Clock,
 } from 'lucide-react';
 import AppLayout from '../../components/dashboard/AppLayout';
 import Toast from '../../components/dashboard/Toast';
@@ -17,6 +18,7 @@ import PmConcretePlanningView from '../../components/plant-manager/PmConcretePla
 import PmMaterialPurchaseView from '../../components/plant-manager/PmMaterialPurchaseView';
 import PmMaintenanceView from '../../components/plant-manager/PmMaintenanceView';
 import PmDailyReportsView from '../../components/plant-manager/PmDailyReportsView';
+import RolePersonalAttendanceView from '../../components/workforce/RolePersonalAttendanceView';
 
 const PM_NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -25,6 +27,7 @@ const PM_NAV_ITEMS = [
   { id: 'pm-material', label: 'Material Purchase', icon: PackageCheck },
   { id: 'pm-maintenance', label: 'Maintenance', icon: Wrench },
   { id: 'pm-reports', label: 'Daily Reports', icon: FileBarChart },
+  { id: 'attendance', label: 'Attendance', icon: Clock },
 ];
 
 const VALID_PM_TABS = new Set(PM_NAV_ITEMS.map((item) => item.id));
@@ -124,6 +127,14 @@ export default function PlantManagerDashboardPage() {
         )}
         {currentTab === 'pm-reports' && (
           <PmDailyReportsView stores={stores} />
+        )}
+        {currentTab === 'attendance' && (
+          <RolePersonalAttendanceView
+            defaultRole="Plant Manager"
+            defaultEmpId="PM-001"
+            defaultDepartment="Operations Management"
+            onPunched={() => setToastMessage('Plant Manager daily attendance synced successfully!')}
+          />
         )}
       </div>
 

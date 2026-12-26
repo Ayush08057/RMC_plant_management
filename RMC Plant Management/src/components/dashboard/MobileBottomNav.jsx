@@ -37,8 +37,8 @@ function getRoleBottomNavItems(role) {
         { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
         { id: 'pm-diesel', label: 'Diesel', icon: Fuel },
         { id: 'pm-concrete', label: 'Concrete', icon: Layers },
-        { id: 'pm-material', label: 'Material', icon: ClipboardList },
         { id: 'pm-reports', label: 'Reports', icon: FileBarChart },
+        { id: 'attendance', label: 'Attendance', icon: Clock },
       ];
 
     case ROLES.OPERATOR:
